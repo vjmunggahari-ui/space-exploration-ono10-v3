@@ -106,6 +106,23 @@ if (process.exitCode !== 1) {
         process.exitCode = 1;
       }
     }
+    // The dossier's images must be exactly the screenshots on disk, in
+    // name order: a stale, missing or extra image in the dossier would show
+    // the judge a frame the repo does not hold.
+    const dossierImages = dossier.images || [];
+    if (dossierImages.length !== shots.length) {
+      console.error(`main.ts self-check: dossier lists ${dossierImages.length} images, screenshots/ holds ${shots.length}`);
+      process.exitCode = 1;
+    } else {
+      dossierImages.forEach((image, i) => {
+        const bytes = readFileSync(join(out, 'screenshots', image.name));
+        const hash = createHash('sha256').update(bytes).digest('hex');
+        if (image.name !== shots[i] || image.sha256 !== hash) {
+          console.error(`main.ts self-check: dossier image ${i} (${image.name}) does not match screenshots/${shots[i]} on disk`);
+          process.exitCode = 1;
+        }
+      });
+    }
     // The copied game tree must match the repo's game tree file for file.
     const countFiles = (dir) => {
       let n = 0;
@@ -127,6 +144,6 @@ if (process.exitCode !== 1) {
     }
     const dossierHash = createHash('sha256').update(dossierBytes).digest('hex');
     console.log(`main.ts: dossier.json ${dossierBytes.length} bytes sha256 ${dossierHash}`);
-    console.log(`main.ts: game/index.html ${gameIndex.size} bytes, game files ${outFiles}, screenshots: ${shots.join(', ')}`);
+    console.log(`main.ts: game/index.html ${gameIndex.size} bytes, game files ${outFiles}, screenshots: ${shots.join(', ')} (${dossierImages.length} in dossier, cover ${dossier.cover})`);
   }
 }

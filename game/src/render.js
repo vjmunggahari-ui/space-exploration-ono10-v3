@@ -706,14 +706,44 @@ function drawMinimap(ctx, state, world, storm) {
   ctx.stroke();
 }
 
-/** Scan readout: the nearest undiscovered site and its distance. */
+/** Scan readout: the nearest undiscovered site and its distance — always
+ * drawn, so the player (and a still frame) never wonders why the scan is
+ * silent: a target in reach shows its answer, and an empty scan says why. */
 function drawScanReadout(ctx, state, world) {
   const scan = state.scan;
-  if (!scan) return;
-  const inRange = scan.distance <= CONFIG.drillRange;
-  const h = inRange ? 56 : 34;
   const x = W - 276;
   const y = 186;
+  const reach = CONFIG.scanRange + (state.scanBonus || 0);
+  if (!scan) {
+    // No answer is itself an answer: blind in a storm, the survey done, or
+    // simply nothing inside the scan's reach yet.
+    const storm = stormAt(world, state.clock, state.rover.x);
+    let line1;
+    let line2;
+    if (storm && storm.inside) {
+      line1 = 'SCAN ▸ BLIND IN THE STORM';
+      line2 = 'DUST HIDES EVERY SIGNAL';
+    } else if (world.sites.every((s) => s.done)) {
+      line1 = 'SCAN ▸ SURVEY COMPLETE';
+      line2 = 'EVERY SITE CATALOGUED';
+    } else {
+      line1 = 'SCAN ▸ NO TARGETS IN RANGE';
+      line2 = `SCAN REACH ${reach}m — DRIVE ON`;
+    }
+    ctx.fillStyle = CONFIG.colors.hudPanel;
+    ctx.fillRect(x, y, 260, 56);
+    ctx.strokeStyle = '#8a8a96';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, 260, 56);
+    ctx.fillStyle = '#b8a88f';
+    ctx.font = 'bold 13px "Courier New", monospace';
+    ctx.fillText(line1, x + 10, y + 22);
+    ctx.fillStyle = '#8a8a96';
+    ctx.fillText(line2, x + 10, y + 44);
+    return;
+  }
+  const inRange = scan.distance <= CONFIG.drillRange;
+  const h = inRange ? 56 : 34;
   ctx.fillStyle = CONFIG.colors.hudPanel;
   ctx.fillRect(x, y, 260, h);
   ctx.strokeStyle = inRange ? '#7ee081' : '#6fd3ff';
@@ -952,7 +982,10 @@ function drawWorldStrip(ctx, world, y, h, label) {
 
 /** End screen: expedition complete or rover lost, with the score breakdown. */
 export function drawEnd(ctx, state, world) {
-  drawScene(ctx, state, world, cameraFor(state, world));
+  // Scene labels stay off here: the report and log panels sit over the
+  // scene, and a site or station name behind a panel edge reads as faint
+  // text bleed. The terrain still shows through the veil; only the labels go.
+  drawScene(ctx, state, world, cameraFor(state, world), false);
   ctx.fillStyle = 'rgba(8, 6, 16, 0.82)';
   ctx.fillRect(0, 0, W, H);
 

@@ -18,7 +18,7 @@ export function parseShotQuery(query) {
   const params = new URLSearchParams(query.startsWith('?') ? query : `?${query}`);
   const shot = params.get('shot');
   const seed = Number(params.get('seed') || CONFIG.seed) || CONFIG.seed;
-  return { shot: shot === 'start' || shot === 'play' || shot === 'end' ? shot : null, seed };
+  return { shot: shot === 'start' || shot === 'play' || shot === 'end' || shot === 'ashen' ? shot : null, seed };
 }
 
 /**
@@ -205,8 +205,12 @@ export function autopilotStep(state, world, dt) {
 
 /**
  * Play a shot scene to its frame: start = title over the lander,
- * play = mid-catalog on Emberfall in bright daylight, frozen a breath after
- * a drill lands so the scan ring, banner and drill-flash chip all show,
+ * play = mid-catalog on Emberfall in bright daylight, frozen once the scan
+ * answers on the next site so the scan-readout box shows a real result,
+ * with the last drill's banner still mid-display,
+ * ashen = VOID GLASS drilled on the moonlet Ashen in daylight, frozen a
+ * breath after it lands so the banner, drill-flash chip and scan ring all
+ * show the discovery on Ashen's own terrain,
  * end = expedition complete across both worlds.
  * Returns the number of steps simulated.
  */
@@ -221,20 +225,50 @@ export function simulateShot(state, world, shot) {
   if (shot === 'play') {
     let steps = 0;
     // Mid-catalog daylight: survey Emberfall until 3 samples + 1 anomaly are
-    // catalogued (FERRIC BLOOM, GLASS SPIRE, HALCYON WRECK, BONE GARDEN),
-    // then freeze a breath after the BONE GARDEN drill lands. The clock is
-    // still well inside the 100-second day, so the frame is bright daylight,
-    // and the scan ring (1.6s), banner (4.5s) and drill-flash chip (2.2s)
-    // are all mid-display. The solar array at 3350 and the next ?? signal
-    // stay in frame, so the route decision reads: push on, or turn home.
+    // catalogued (FERRIC BLOOM, GLASS SPIRE, HALCYON WRECK, BONE GARDEN).
+    // The clock is still well inside the 100-second day, so the frame is
+    // bright daylight, and the BONE GARDEN banner (4.5s) is still mid-display
+    // when the frame freezes. The solar array at 3350 and the next site stay
+    // in frame, so the route decision reads: push on, or turn home.
     while (steps < 60 * 300) {
       autopilotStep(state, state.world, dt);
       steps++;
       if (state.samples >= 3 && state.anomalies >= 1) break;
       if (state.screen === 'end') break;
     }
-    // A breath of driving after the drill so the frame reads as mid-drive,
-    // not parked: the rover is already steering for the next site.
+    // The scan must ANSWER in this frame: drive on toward the next site
+    // (SINGING VENT) until a target is inside the 420m scan reach, so the
+    // scan-readout box shows a real result instead of an empty corner. The
+    // drill's ring and flash fade during the chase; the banner survives it.
+    // Bounded: if no target ever answers, the freeze still happens and the
+    // readout's own "no targets in range" line explains the empty scan.
+    let chase = 0;
+    while (chase < 60 * 30 && !state.scan) {
+      autopilotStep(state, state.world, dt);
+      chase++;
+    }
+    // A breath of driving after the scan answers so the frame reads as
+    // mid-drive, not parked: the rover is already steering for the next site.
+    for (let i = 0; i < 24; i++) autopilotStep(state, state.world, dt);
+    return steps + chase + 24;
+  }
+  // ashen: the full survey to VOID GLASS on the moonlet — the autopilot
+  // finishes Emberfall, hops over, catalogues ASHEN BLOOM and CRATER CHOIR,
+  // then drills VOID GLASS (the rarest sample in the system) and the frame
+  // freezes a breath after it lands, so the banner, drill-flash chip and
+  // scan ring all show the discovery on Ashen's own grey terrain, in
+  // daylight (the drill lands around 01:13, well inside a day, clear of any
+  // storm front). The scan then reads no targets: every Ashen site is
+  // catalogued, and the readout says so instead of staying blank.
+  if (shot === 'ashen') {
+    const voidGlass = () => state.worlds.ashen.sites.find((s) => s.id === 'void-glass');
+    let steps = 0;
+    while (steps < 60 * 600) {
+      autopilotStep(state, state.world, dt);
+      steps++;
+      if (voidGlass().done) break;
+      if (state.screen === 'end') break;
+    }
     for (let i = 0; i < 48; i++) autopilotStep(state, state.world, dt);
     return steps + 48;
   }
