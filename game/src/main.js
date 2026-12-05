@@ -3,7 +3,10 @@
 // forward from a fresh world and renders exactly one frame, then stops.
 
 import { CONFIG } from './config.js';
-import { generateWorld } from './world.js';
+import { buildWorlds, performHop } from './worlds.js';
+import { stormAt, stormDrainFactor } from './storms.js';
+import { solarPhase, nightDrainFactor } from './cycles.js';
+import { createResearch, applyResearch, RESEARCH_ITEMS } from './research.js';
 import { createRover, stepRover } from './physics.js';
 import { drillSite, deployBeacon, scanForSite, expeditionComplete } from './scan.js';
 import { createInput } from './input.js';
@@ -20,12 +23,15 @@ import {
 
 const DT = 1 / 60;
 
-/** A fresh game: world, rover, log, score and screen state. */
+/** A fresh game: two worlds, one rover, log, score and screen state. */
 export function createGame(seed) {
-  const world = generateWorld(seed);
+  const worlds = buildWorlds(seed);
+  const world = worlds.emberfall;
   const game = {
     seed,
+    worlds,
     world,
+    zone: 'emberfall',
     rover: createRover(world),
     screen: 'title',
     outcome: null,
@@ -44,10 +50,15 @@ export function createGame(seed) {
     lastDiscovery: null,
     warnedLowBattery: false,
     warnedLowOxygen: false,
+    warnedSolarDark: false,
+    stormWarnedCycle: -1,
+    stormShielded: false,
+    research: createResearch(),
+    labOpen: false,
     recharging: false,
   };
   logLine(game, `Rover down on ${CONFIG.worldName}. ${world.lander.name} standing by.`);
-  logLine(game, 'Survey brief: 4 samples, 2 anomalies, then bring it home.');
+  logLine(game, 'Survey brief: 6 samples, 3 anomalies, two worlds — then bring it home.');
   return game;
 }
 
@@ -81,14 +92,59 @@ export function updateGame(game, input, audio, dt) {
 
   // Play screen.
   game.clock += dt;
-  const events = stepRover(game.rover, input, world, dt);
+  // The day's conditions: storm front, sun, and what they do to the battery.
+  const storm = stormAt(world, game.clock, game.rover.x);
+  const solar = solarPhase(game.clock);
+  const env = {
+    stormFactor: stormDrainFactor(storm, game.stormShielded),
+    nightFactor: nightDrainFactor(solar),
+    daylight: solar.daylight,
+  };
+  const events = stepRover(game.rover, input, world, dt, env);
+
+  // Shuttle hop: board at the lander pad, land on the other world.
+  if (input.consume('KeyH')) {
+    if (performHop(game)) {
+      const nowOn = game.zone === 'ashen' ? CONFIG.moon.name : CONFIG.worldName;
+      logLine(game, `Shuttle hop — rover down on ${nowOn}. Oxygen refilled.`, 'find');
+      audio.hop();
+    } else {
+      logLine(game, 'No shuttle here — the hop boards at the lander pad.', 'warn');
+      audio.alarm();
+    }
+  }
+  // Lander lab: research only opens beside the lander.
+  if (input.consume('KeyL')) {
+    const nearLander = Math.abs(game.rover.x - world.lander.x) < 200;
+    if (nearLander) {
+      game.labOpen = !game.labOpen;
+      audio.ui();
+    } else {
+      logLine(game, 'The lab is at the lander — drive home to research.', 'warn');
+    }
+  }
+  // Buy research while the lab is open: keys 1 / 2 / 3.
+  if (game.labOpen) {
+    for (const item of RESEARCH_ITEMS) {
+      if (input.consume(`Digit${item.key}`)) {
+        const bought = applyResearch(game, item);
+        if (bought) {
+          logLine(game, `RESEARCH — ${item.name} unlocked. ${item.blurb}`, 'find');
+          audio.research();
+        } else {
+          logLine(game, `${item.name} needs ${item.cost} research credits — catalogue more samples.`, 'warn');
+          audio.alarm();
+        }
+      }
+    }
+  }
 
   if (input.consume('Space') || input.consumeClick()) {
     const result = drillSite(game, world);
     if (result && result.site) {
       audio.drill();
       audio.discovery();
-      deployBeacon(game);
+      if (!result.signal) deployBeacon(game);
       audio.beacon();
     } else if (result && result.error) {
       logLine(game, result.error, 'warn');
@@ -102,7 +158,7 @@ export function updateGame(game, input, audio, dt) {
       audio.beacon();
     }
   }
-  game.scan = scanForSite(game, world);
+  game.scan = storm && storm.inside ? null : scanForSite(game, world);
 
   if (game.scanRing) {
     game.scanRing.t += dt;
@@ -122,6 +178,19 @@ export function updateGame(game, input, audio, dt) {
     logLine(game, 'WARNING — oxygen low, heading for the lander.', 'warn');
     audio.alarm();
   }
+  // One warning per storm front: the scan goes blind inside it.
+  const stormCycle = Math.floor(game.clock / 120);
+  if (storm && storm.near && game.stormWarnedCycle !== stormCycle) {
+    game.stormWarnedCycle = stormCycle;
+    logLine(game, 'DUST STORM INBOUND — scan blind, battery draining. Shelter or push through.', 'warn');
+    audio.alarm();
+  }
+  if (events.includes('solar-dark') && !game.warnedSolarDark) {
+    game.warnedSolarDark = true;
+    logLine(game, 'Solar array dark — no charge at night. The lander still charges.', 'warn');
+  } else if (solar.daylight > 0) {
+    game.warnedSolarDark = false;
+  }
   if (events.includes('recharging') && !game.recharging) {
     game.recharging = true;
     logLine(game, 'Recharging — battery + oxygen rising.');
@@ -136,7 +205,7 @@ export function updateGame(game, input, audio, dt) {
       ? 'Battery flat, far from any charger — the rover went silent.'
       : 'Oxygen ran out beyond the lander’s safe radius.';
     audio.alarm();
-  } else if (expeditionComplete(game, world)) {
+  } else if (expeditionComplete(game)) {
     game.screen = 'end';
     game.outcome = 'complete';
     const bonus = Math.max(0, CONFIG.mission.parSeconds - Math.floor(game.clock)) * CONFIG.mission.timeBonusPerSecondLeft;
@@ -157,7 +226,7 @@ function restartGame(game) {
 export function renderGame(ctx, game) {
   const world = game.world;
   if (game.screen === 'title') {
-    drawTitle(ctx, game, world);
+    drawTitle(ctx, game, game.worlds);
     return;
   }
   if (game.screen === 'end') {

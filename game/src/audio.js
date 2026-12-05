@@ -59,6 +59,18 @@ export function createAudio() {
       this.blip(880, 0.12, 'sine', 0.07);
       setTimeout(() => this.blip(1174, 0.2, 'sine', 0.07), 100);
     },
+    /** Shuttle hop: a rising sweep as the rover lifts off. */
+    hop() {
+      this.blip(330, 0.22, 'sine', 0.08);
+      setTimeout(() => this.blip(494, 0.22, 'sine', 0.08), 120);
+      setTimeout(() => this.blip(740, 0.3, 'sine', 0.09), 240);
+    },
+    /** Research unlocked: a bright three-note arpeggio. */
+    research() {
+      this.blip(392, 0.14, 'triangle', 0.09);
+      setTimeout(() => this.blip(523, 0.14, 'triangle', 0.09), 100);
+      setTimeout(() => this.blip(659, 0.24, 'triangle', 0.1), 200);
+    },
     /** Button / start blip. */
     ui() {
       this.blip(660, 0.08, 'sine', 0.06);

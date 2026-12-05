@@ -50,7 +50,26 @@ if (process.exitCode !== 1) {
     const shots = readdirSync(join(out, 'screenshots'))
       .filter((name) => !name.startsWith('.'))
       .sort();
-    // Every screenshot must be a whole PNG or JPEG, under the 256 KiB cap.
+    // Every screenshot must be a whole PNG or JPEG, under the 256 KiB cap,
+    // with its long side at most 1280 and its short side at least 480.
+    const imageSize = (bytes) => {
+      if (bytes[0] === 0x89 && bytes[1] === 0x50) {
+        // PNG: width/height are big-endian uint32 at offsets 16/20.
+        return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+      }
+      // JPEG: walk segments to the first Start-Of-Frame marker.
+      let i = 2;
+      while (i + 9 < bytes.length) {
+        if (bytes[i] !== 0xff) break;
+        const marker = bytes[i + 1];
+        const len = bytes.readUInt16BE(i + 2);
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+          return { width: bytes.readUInt16BE(i + 7), height: bytes.readUInt16BE(i + 5) };
+        }
+        i += 2 + len;
+      }
+      return null;
+    };
     for (const name of shots) {
       const bytes = readFileSync(join(out, 'screenshots', name));
       const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
@@ -62,6 +81,18 @@ if (process.exitCode !== 1) {
       if (bytes.length > 262144) {
         console.error(`main.ts self-check: screenshots/${name} is ${bytes.length} bytes, over the 256 KiB cap`);
         process.exitCode = 1;
+      }
+      const size = imageSize(bytes);
+      if (!size) {
+        console.error(`main.ts self-check: screenshots/${name} has no readable dimensions`);
+        process.exitCode = 1;
+      } else {
+        const longSide = Math.max(size.width, size.height);
+        const shortSide = Math.min(size.width, size.height);
+        if (longSide > 1280 || shortSide < 480) {
+          console.error(`main.ts self-check: screenshots/${name} is ${size.width}x${size.height}, outside the 1280x480 frame`);
+          process.exitCode = 1;
+        }
       }
     }
     // The copied game tree must match the repo's game tree file for file.

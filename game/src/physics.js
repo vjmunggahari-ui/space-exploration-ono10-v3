@@ -14,6 +14,7 @@ export function createRover(world) {
     vx: 0,
     angle: 0,
     battery: CONFIG.battery.max,
+    batteryMax: CONFIG.battery.max,
     oxygen: CONFIG.oxygen.max,
     throttle: 0,
     dust: [],
@@ -26,12 +27,14 @@ export function createRover(world) {
 
 /**
  * One fixed step of driving. `input` is {left, right} booleans.
- * Returns event strings for the log/sound layer: 'low-battery', 'low-oxygen', 'recharging'.
+ * `env` carries the day's conditions: { stormFactor, nightFactor, daylight }.
+ * Returns event strings for the log/sound layer: 'low-battery', 'low-oxygen',
+ * 'recharging', 'solar-dark'.
  */
-export function stepRover(rover, input, world, dt) {
+export function stepRover(rover, input, world, dt, env) {
   const events = [];
   const tune = CONFIG.rover;
-  const biome = biomeAt(rover.x);
+  const biome = biomeAt(rover.x, world.width);
   const grip = tune.grip[biome] ?? 1;
   const slope = terrainSlope(world, rover.x);
 
@@ -64,11 +67,12 @@ export function stepRover(rover, input, world, dt) {
   rover.angle += (targetAngle - rover.angle) * Math.min(1, dt * 8);
   rover.throttle = input.left || input.right ? 1 : 0;
 
-  // Battery: driving drains, idling sips.
+  // Battery: driving drains, idling sips; storms and night make it worse.
   const driving = Math.abs(rover.vx) > 8;
-  const drain = driving
+  const weatherFactor = (env?.stormFactor ?? 1) * (env?.nightFactor ?? 1);
+  const drain = (driving
     ? CONFIG.battery.driveDrainPerSecond * (0.5 + 0.5 * Math.abs(rover.vx) / tune.maxSpeed)
-    : CONFIG.battery.idleDrainPerSecond;
+    : CONFIG.battery.idleDrainPerSecond) * weatherFactor;
   rover.battery = Math.max(0, rover.battery - drain * dt);
 
   // Oxygen: ticks down away from the lander, refills at the lander.
@@ -78,14 +82,24 @@ export function stepRover(rover, input, world, dt) {
   }
 
   // Recharge: battery at lander or solar stations, oxygen at the lander only.
+  // Solar arrays sleep at night — a dark array gives no charge at all.
   const recharge = nearestRecharge(world, rover.x);
+  const daylight = env?.daylight ?? 1;
   if (recharge.distance < CONFIG.rechargeRadius) {
-    const before = rover.battery;
-    rover.battery = Math.min(CONFIG.battery.max, rover.battery + CONFIG.battery.rechargePerSecond * dt);
-    if (recharge.point.oxygen) {
-      rover.oxygen = Math.min(CONFIG.oxygen.max, rover.oxygen + CONFIG.oxygen.refillPerSecond * dt);
+    if (recharge.point.kind === 'solar' && daylight <= 0) {
+      events.push('solar-dark');
+    } else {
+      const rate = recharge.point.kind === 'solar'
+        ? CONFIG.battery.rechargePerSecond * daylight
+        : CONFIG.battery.rechargePerSecond;
+      const cap = rover.batteryMax || CONFIG.battery.max;
+      const before = rover.battery;
+      rover.battery = Math.min(cap, rover.battery + rate * dt);
+      if (recharge.point.oxygen) {
+        rover.oxygen = Math.min(CONFIG.oxygen.max, rover.oxygen + CONFIG.oxygen.refillPerSecond * dt);
+      }
+      if (rover.battery > before + 0.01) events.push('recharging');
     }
-    if (rover.battery > before + 0.01) events.push('recharging');
   }
 
   // Warnings, once per crossing.

@@ -1,18 +1,36 @@
 // World generation: one procedurally built alien world from a fixed seed.
 // Terrain heightmap, craters, biomes, named sites, solar stations and the lander.
+// A zone definition selects the roster, so the same generator builds Emberfall
+// and its moonlet Ashen from different seeds.
 
 import { CONFIG, biomeAt } from './config.js';
 import { createSeededRandom, makeValueNoise } from './random.js';
 
 const SAMPLE_STEP = 8;
 
+/** The Emberfall zone definition, built from the base tuning. */
+export function emberfallDef() {
+  return {
+    name: CONFIG.worldName,
+    designation: CONFIG.worldDesignation,
+    width: CONFIG.worldWidth,
+    groundBase: CONFIG.groundBase,
+    terrainRelief: CONFIG.terrainRelief,
+    sites: CONFIG.sites,
+    stations: CONFIG.stations,
+    lander: CONFIG.lander,
+    palette: null,
+  };
+}
+
 /** Build the whole world for a seed: heights, craters, sites, stations, stars. */
-export function generateWorld(seed) {
+export function generateWorld(seed, def) {
+  const zone = def || emberfallDef();
   const rng = createSeededRandom(seed);
-  const width = CONFIG.worldWidth;
-  const hills = makeValueNoise(seed * 7 + 11, 340, CONFIG.terrainRelief * 0.62);
-  const bumps = makeValueNoise(seed * 13 + 5, 130, CONFIG.terrainRelief * 0.28);
-  const fine = makeValueNoise(seed * 29 + 3, 55, CONFIG.terrainRelief * 0.12);
+  const width = zone.width;
+  const hills = makeValueNoise(seed * 7 + 11, 340, zone.terrainRelief * 0.62);
+  const bumps = makeValueNoise(seed * 13 + 5, 130, zone.terrainRelief * 0.28);
+  const fine = makeValueNoise(seed * 29 + 3, 55, zone.terrainRelief * 0.12);
 
   // Craters: seeded dips carved into the heightmap.
   const craters = [];
@@ -29,18 +47,18 @@ export function generateWorld(seed) {
   const heights = new Float32Array(samples);
   for (let i = 0; i < samples; i++) {
     const x = i * SAMPLE_STEP;
-    let y = CONFIG.groundBase + hills(x) + bumps(x) + fine(x);
+    let y = zone.groundBase + hills(x) + bumps(x) + fine(x);
     // Flatten a pad under the lander so the start is always drivable.
-    const dLander = Math.abs(x - CONFIG.lander.x);
+    const dLander = Math.abs(x - zone.lander.x);
     if (dLander < 220) {
       const t = dLander / 220;
-      y = y * (t * t) + (CONFIG.groundBase - 18) * (1 - t * t);
+      y = y * (t * t) + (zone.groundBase - 18) * (1 - t * t);
     }
     heights[i] = y;
   }
 
   // Sites jitter around their roster positions so each seed feels surveyed, not placed.
-  const sites = CONFIG.sites.map((def, i) => ({
+  const sites = zone.sites.map((def, i) => ({
     ...def,
     x: def.x + rng.range(-40, 40),
     y: 0, // filled below once heights exist
@@ -49,13 +67,13 @@ export function generateWorld(seed) {
   }));
   for (const site of sites) site.y = terrainHeightRaw(heights, site.x);
 
-  const stations = CONFIG.stations.map((def) => ({
+  const stations = zone.stations.map((def) => ({
     ...def,
     y: terrainHeightRaw(heights, def.x),
   }));
   const lander = {
-    ...CONFIG.lander,
-    y: terrainHeightRaw(heights, CONFIG.lander.x),
+    ...zone.lander,
+    y: terrainHeightRaw(heights, zone.lander.x),
   };
 
   // Fixed star field for the sky, seeded so it never moves between runs.
@@ -69,12 +87,26 @@ export function generateWorld(seed) {
     });
   }
 
-  return { seed, width, heights, craters, sites, stations, lander, stars };
+  return {
+    seed,
+    name: zone.name,
+    designation: zone.designation,
+    width,
+    groundBase: zone.groundBase,
+    heights,
+    craters,
+    sites,
+    stations,
+    lander,
+    stars,
+    palette: zone.palette || null,
+  };
 }
 
 /** Raw height lookup on the sampled array, before crater carving. */
 function terrainHeightRaw(heights, x) {
-  const clamped = Math.max(0, Math.min(CONFIG.worldWidth, x));
+  const maxX = (heights.length - 1) * SAMPLE_STEP;
+  const clamped = Math.max(0, Math.min(maxX, x));
   const pos = clamped / SAMPLE_STEP;
   const i = Math.floor(pos);
   const f = pos - i;
@@ -108,9 +140,9 @@ export function terrainSlope(world, x) {
   return (h2 - h1) / 12;
 }
 
-/** The biome under x. */
-export function worldBiomeAt(x) {
-  return biomeAt(x);
+/** The biome under x in this world. */
+export function worldBiomeAt(x, width) {
+  return biomeAt(x, width);
 }
 
 /** Nearest undrilled site within range of x, or null. */

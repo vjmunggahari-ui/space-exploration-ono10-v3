@@ -2,8 +2,11 @@
 // terrain, the rover silhouette, sites worth reaching, and a field-telemetry HUD.
 // Everything is drawn from the game state; nothing is loaded from the network.
 
-import { CONFIG, biomeName } from './config.js';
+import { CONFIG, biomeAt, biomeName } from './config.js';
 import { terrainHeight } from './world.js';
+import { stormAt } from './storms.js';
+import { solarPhase } from './cycles.js';
+import { RESEARCH_ITEMS, researchOwned } from './research.js';
 
 const W = CONFIG.canvasWidth;
 const H = CONFIG.canvasHeight;
@@ -24,14 +27,17 @@ export function formatClock(seconds) {
 /** Draw the world scene: sky, planet, ridges, terrain, sites, rover, dust. */
 export function drawScene(ctx, state, world, camX) {
   const c = CONFIG.colors;
+  const palette = world.palette || null;
   const time = state.clock;
+  const solar = solarPhase(time);
+  const storm = stormAt(world, time, state.rover.x);
 
-  // Sky gradient: dusk violet down to rust horizon.
+  // Sky gradient: dusk violet down to rust horizon (Ashen: a blacker sky).
   const sky = ctx.createLinearGradient(0, 0, 0, H);
-  sky.addColorStop(0, c.skyTop);
-  sky.addColorStop(0.45, c.skyMid);
-  sky.addColorStop(0.72, c.skyLow);
-  sky.addColorStop(1, c.horizon);
+  sky.addColorStop(0, palette?.skyTop || c.skyTop);
+  sky.addColorStop(0.45, palette?.skyMid || c.skyMid);
+  sky.addColorStop(0.72, palette?.skyLow || c.skyLow);
+  sky.addColorStop(1, palette?.horizon || c.horizon);
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, W, H);
 
@@ -46,17 +52,19 @@ export function drawScene(ctx, state, world, camX) {
   }
   ctx.globalAlpha = 1;
 
-  // The ringed planet hanging over the ridges.
+  // The ringed planet hanging over the ridges — on Ashen, Emberfall itself.
   const px = 1020;
   const py = 150;
+  const planetColor = world.palette ? '#c96f3f' : c.planet;
+  const ringColor = world.palette ? '#e8b88f' : c.planetRing;
   ctx.save();
   ctx.translate(px, py);
   ctx.rotate(-0.35);
-  ctx.fillStyle = c.planetRing;
+  ctx.fillStyle = ringColor;
   ctx.beginPath();
   ctx.ellipse(0, 0, 150, 26, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = c.planet;
+  ctx.fillStyle = planetColor;
   ctx.beginPath();
   ctx.arc(0, 0, 62, 0, Math.PI * 2);
   ctx.fill();
@@ -74,11 +82,11 @@ export function drawScene(ctx, state, world, camX) {
   for (let sx = 0; sx < W; sx += 8) {
     const wx = camX + sx;
     const y = terrainHeight(world, wx);
-    const biome = worldBiomeAt(wx);
-    ctx.fillStyle = biomeFill(biome, y);
+    const biome = worldBiomeAt(wx, world.width);
+    ctx.fillStyle = biomeFill(biome, y, palette);
     ctx.fillRect(sx, y, 8, H - y);
     // Sunlit top edge.
-    ctx.fillStyle = biomeEdge(biome);
+    ctx.fillStyle = biomeEdge(biome, palette);
     ctx.fillRect(sx, y, 8, 3);
   }
 
@@ -94,12 +102,46 @@ export function drawScene(ctx, state, world, camX) {
   }
 
   drawLander(ctx, world, camX, time);
-  for (const station of world.stations) drawSolarStation(ctx, station, camX, time);
+  drawShuttlePad(ctx, world, camX, time, state.zone);
+  for (const station of world.stations) drawSolarStation(ctx, station, camX, time, solar);
   for (const site of world.sites) drawSite(ctx, site, camX, time);
   for (const beacon of state.beacons) drawBeacon(ctx, beacon, camX, time);
   drawDust(ctx, state, camX);
   drawRover(ctx, state.rover.x - camX, state.rover.y, state.rover.angle, state.rover.vx, time);
   if (state.scanRing) drawScanRing(ctx, state.scanRing, camX);
+
+  // Night falls: the dark hides the ground, the headlight matters.
+  if (solar.phase === 'night') {
+    ctx.fillStyle = 'rgba(4, 4, 18, 0.34)';
+    ctx.fillRect(0, 0, W, H);
+  } else if (solar.phase === 'dusk') {
+    ctx.fillStyle = 'rgba(20, 10, 30, 0.16)';
+    ctx.fillRect(0, 0, W, H);
+  }
+  // Dust storm haze: a blinding orange wall where the front stands.
+  if (storm) drawStormHaze(ctx, storm, camX, time);
+}
+
+/** The dust storm on screen: a drifting orange wall around the front. */
+function drawStormHaze(ctx, storm, camX, time) {
+  const cx = storm.center - camX;
+  const half = storm.halfWidth;
+  const grad = ctx.createLinearGradient(cx - half, 0, cx + half, 0);
+  grad.addColorStop(0, 'rgba(201, 111, 63, 0)');
+  grad.addColorStop(0.5, `rgba(201, 111, 63, ${0.22 + storm.strength * 0.22})`);
+  grad.addColorStop(1, 'rgba(201, 111, 63, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(cx - half, 0, half * 2, H);
+  // Streaks of dust blowing through the front, seeded by the clock.
+  ctx.fillStyle = 'rgba(232, 178, 120, 0.28)';
+  for (let i = 0; i < 26; i++) {
+    const seed = i * 137.5 + time * 90;
+    const sx = ((seed % (half * 2)) + half * 2) % (half * 2) + cx - half;
+    const sy = (i * 53 + Math.sin(time * 2 + i) * 30 + 800) % 620 + 60;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, 26 + (i % 5) * 8, 5 + (i % 3) * 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 /** A distant ridge silhouette from a seeded sine sum. */
@@ -120,9 +162,9 @@ function drawRidgeLayer(ctx, offset, baseY, amp, color, freq, seed) {
 }
 
 /** Terrain fill colour per biome, darkened as the ground falls away. */
-function biomeFill(biome, y) {
+function biomeFill(biome, y, palette) {
   const depth = Math.max(0, Math.min(1, (y - 520) / 260));
-  const base = {
+  const base = (palette && palette[biome]) || {
     dunes: [138, 74, 43],
     flats: [77, 90, 110],
     ridges: [58, 58, 68],
@@ -134,7 +176,8 @@ function biomeFill(biome, y) {
 }
 
 /** Sunlit top edge per biome. */
-function biomeEdge(biome) {
+function biomeEdge(biome, palette) {
+  if (palette?.edge) return palette.edge[biome] || '#c97e4a';
   return {
     dunes: '#c97e4a',
     flats: '#8fb8d8',
@@ -144,12 +187,8 @@ function biomeEdge(biome) {
   }[biome] || '#c97e4a';
 }
 
-function worldBiomeAt(x) {
-  if (x < 950) return 'dunes';
-  if (x < 1950) return 'flats';
-  if (x < 2950) return 'ridges';
-  if (x < 3950) return 'fossils';
-  return 'vents';
+function worldBiomeAt(x, width) {
+  return biomeAt(x, width);
 }
 
 /** The lander: legs, hull, dish, blinking beacon light. */
@@ -193,8 +232,40 @@ function drawLander(ctx, world, camX, time) {
   drawLabel(ctx, sx, y - 78, world.lander.name, '#9fe8ff');
 }
 
-/** A solar recharge station: panel array on a mast. */
-function drawSolarStation(ctx, station, camX, time) {
+/** The shuttle pad beside the lander: the hop to the other world boards here. */
+function drawShuttlePad(ctx, world, camX, time, zone) {
+  const sx = world.lander.x + 110 - camX;
+  if (sx < -120 || sx > W + 120) return;
+  const y = world.lander.y;
+  ctx.save();
+  ctx.translate(sx, y);
+  // Pad ring.
+  ctx.strokeStyle = '#9fe8ff';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 34, 7, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  // Shuttle: a small dart on the pad, beacon blinking.
+  ctx.fillStyle = '#e8e8f0';
+  ctx.beginPath();
+  ctx.moveTo(0, -26);
+  ctx.lineTo(10, -4);
+  ctx.lineTo(-10, -4);
+  ctx.closePath();
+  ctx.fill();
+  const blink = Math.sin(time * 4 + 2) > 0;
+  ctx.fillStyle = blink ? '#7ee081' : '#2a5a34';
+  ctx.beginPath();
+  ctx.arc(0, -30, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  const other = zone === 'ashen' ? 'EMBERFALL' : 'ASHEN';
+  drawLabel(ctx, sx, y - 48, `SHUTTLE → ${other}  [H]`, '#9fe8ff');
+}
+
+/** A solar recharge station: panel array on a mast. Dark at night. */
+function drawSolarStation(ctx, station, camX, time, solar) {
+  const lit = !solar || solar.daylight > 0;
   const sx = station.x - camX;
   if (sx < -120 || sx > W + 120) return;
   const y = station.y;
@@ -213,22 +284,23 @@ function drawSolarStation(ctx, station, camX, time) {
   ctx.fillStyle = '#4a7ac8';
   for (let i = -40; i < 40; i += 12) ctx.fillRect(i, -68, 8, 18);
   ctx.restore();
-  const pulse = 0.5 + 0.5 * Math.sin(time * 2.5);
-  ctx.fillStyle = `rgba(126, 224, 129, ${0.4 + pulse * 0.6})`;
+  const pulse = lit ? 0.5 + 0.5 * Math.sin(time * 2.5) : 0;
+  ctx.fillStyle = lit ? `rgba(126, 224, 129, ${0.4 + pulse * 0.6})` : '#3a3a44';
   ctx.beginPath();
   ctx.arc(0, -78, 5, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
-  drawLabel(ctx, sx, y - 92, station.name, '#7ee081');
+  drawLabel(ctx, sx, y - 92, station.name + (lit ? '' : ' · DARK'), lit ? '#7ee081' : '#8a8a96');
 }
 
-/** A sample site / anomaly: marker pole, diamond, name; done sites go quiet. */
+/** A sample site / anomaly / uncertain signal: marker pole, diamond, name. */
 function drawSite(ctx, site, camX, time) {
   const sx = site.x - camX;
   if (sx < -160 || sx > W + 160) return;
   const y = site.y;
   const isAnomaly = site.kind === 'anomaly';
-  const color = site.done ? '#6a6a72' : isAnomaly ? '#6fd3ff' : '#e8b23a';
+  const isSignal = site.kind === 'signal';
+  const color = site.done ? '#6a6a72' : isSignal ? '#f4f4ff' : isAnomaly ? '#6fd3ff' : '#e8b23a';
   const pulse = site.done ? 0 : 0.6 + 0.4 * Math.sin(time * 3 + site.index);
   ctx.save();
   ctx.translate(sx, y);
@@ -255,6 +327,14 @@ function drawSite(ctx, site, camX, time) {
     ctx.lineTo(-6, -50);
     ctx.lineTo(6, -66);
     ctx.stroke();
+  }
+  if (isSignal && !site.done) {
+    // An uncertain signal asks a question, not a name.
+    ctx.fillStyle = '#f4f4ff';
+    ctx.font = 'bold 20px "Courier New", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('?', 0, -52);
+    ctx.textAlign = 'left';
   }
   ctx.globalAlpha = 1;
   ctx.restore();
@@ -413,23 +493,30 @@ function roundRect(ctx, x, y, w, h, r) {
 export function drawHUD(ctx, state, world) {
   const c = CONFIG.colors;
   const rover = state.rover;
-  drawTopBar(ctx, state, world);
+  const solar = solarPhase(state.clock);
+  const storm = stormAt(world, state.clock, rover.x);
+  drawTopBar(ctx, state, world, solar, storm);
   drawFieldLog(ctx, state);
-  drawMinimap(ctx, state, world);
+  drawMinimap(ctx, state, world, storm);
   drawScanReadout(ctx, state, world);
+  if (state.labOpen) drawLabPanel(ctx, state);
   if (state.banner && state.banner.t < state.banner.max) drawBanner(ctx, state.banner);
   drawHints(ctx, state);
   // Critical warnings flash at the bottom centre.
-  if (rover.battery <= CONFIG.battery.criticalWarn && rover.battery > 0) {
+  if (storm && storm.inside) {
+    drawWarning(ctx, 'DUST STORM — SCAN BLIND, BATTERY DRAINING', '#e8b23a', state.clock);
+  } else if (rover.battery <= CONFIG.battery.criticalWarn && rover.battery > 0) {
     drawWarning(ctx, 'LOW BATTERY — RETURN TO LANDER OR A SOLAR ARRAY', '#ff5a4e', state.clock);
   } else if (rover.oxygen <= CONFIG.oxygen.lowWarn && rover.oxygen > 0) {
     drawWarning(ctx, 'LOW OXYGEN — RETURN TO THE LANDER', '#6fd3ff', state.clock);
   }
 }
 
-function drawTopBar(ctx, state, world) {
+function drawTopBar(ctx, state, world, solar, storm) {
   const c = CONFIG.colors;
   const rover = state.rover;
+  const zoneName = state.zone === 'ashen' ? CONFIG.moon.name : CONFIG.worldName;
+  const zoneDesig = state.zone === 'ashen' ? CONFIG.moon.designation : CONFIG.worldDesignation;
   ctx.fillStyle = c.hudPanel;
   ctx.fillRect(0, 0, W, 58);
   ctx.fillStyle = c.hudBorder;
@@ -440,16 +527,17 @@ function drawTopBar(ctx, state, world) {
   ctx.fillText('DUSTBOUND SURVEYOR', 16, 26);
   ctx.fillStyle = c.hudDim;
   ctx.font = '13px "Courier New", monospace';
-  ctx.fillText(`${CONFIG.worldName} · ${CONFIG.worldDesignation} · ${biomeName(worldBiomeAt(rover.x))}`, 16, 46);
+  ctx.fillText(`${zoneName} · ${zoneDesig} · ${biomeName(worldBiomeAt(rover.x, world.width))} · ${solar.label}${storm && storm.inside ? ' · ⚠ DUST STORM' : ''}${storm && !storm.inside && storm.near ? ' · STORM NEAR' : ''}`, 16, 46);
 
   // Battery + oxygen bars, centre.
-  drawBar(ctx, 330, 14, 150, 16, rover.battery / 100, 'BATTERY', batteryColor(rover.battery));
+  const batteryCap = rover.batteryMax || CONFIG.battery.max;
+  drawBar(ctx, 330, 14, 150, 16, rover.battery / batteryCap, 'BATTERY', batteryColor(rover.battery));
   drawBar(ctx, 330, 36, 150, 16, rover.oxygen / 100, 'OXYGEN', c.oxygenGood);
   // Speed + distance from lander.
   ctx.fillStyle = c.hudDim;
   ctx.font = '13px "Courier New", monospace';
   ctx.fillText(`SPEED ${Math.round(Math.abs(rover.vx) * 0.24)} km/h`, 600, 26);
-  ctx.fillText(`LANDER ${Math.round(Math.abs(rover.x - world.lander.x))}m`, 600, 46);
+  ctx.fillText(`LANDER ${Math.round(Math.abs(rover.x - world.lander.x))}m   RESEARCH ◈ ${state.research ? state.research.credits : 0}`, 600, 46);
 
   // Resource figure + clock, right.
   ctx.textAlign = 'right';
@@ -510,8 +598,9 @@ function drawFieldLog(ctx, state) {
 }
 
 /** Minimap: the whole world, sites, stations, lander, beacons and the rover. */
-function drawMinimap(ctx, state, world) {
+function drawMinimap(ctx, state, world, storm) {
   const c = CONFIG.colors;
+  const zoneName = state.zone === 'ashen' ? CONFIG.moon.name : CONFIG.worldName;
   const x = W - 276;
   const y = 76;
   const w = 260;
@@ -523,9 +612,15 @@ function drawMinimap(ctx, state, world) {
   ctx.strokeRect(x + 0.5, y + 0.5, w, h);
   ctx.fillStyle = c.hudBorder;
   ctx.font = 'bold 12px "Courier New", monospace';
-  ctx.fillText('WORLD MAP — EMBERFALL', x + 8, y + 16);
+  ctx.fillText(`WORLD MAP — ${zoneName}`, x + 8, y + 16);
   const scaleX = (w - 16) / world.width;
   const mapY = y + 58;
+  // Dust storm front on the map, when one is sweeping.
+  if (storm) {
+    const sx = x + 8 + (storm.center - storm.halfWidth) * scaleX;
+    ctx.fillStyle = 'rgba(201, 111, 63, 0.35)';
+    ctx.fillRect(sx, y + 24, storm.halfWidth * 2 * scaleX, h - 32);
+  }
   // Terrain silhouette.
   ctx.strokeStyle = '#8a6a4a';
   ctx.beginPath();
@@ -607,10 +702,48 @@ function drawHints(ctx, state) {
   ctx.font = '13px "Courier New", monospace';
   ctx.textAlign = 'center';
   const hint = state.screen === 'play'
-    ? 'A/D or ←/→ drive · SPACE drill · B beacon · R restart'
+    ? 'A/D or ←/→ drive · SPACE drill · B beacon · H shuttle hop · L lab at lander'
     : 'A/D or ←/→ drive · SPACE drill · B beacon';
   ctx.fillText(hint, W / 2, H - 14);
   ctx.textAlign = 'left';
+}
+
+/** The lander lab: spend research credits on upgrades. */
+function drawLabPanel(ctx, state) {
+  const c = CONFIG.colors;
+  const panelW = 520;
+  const panelH = 196;
+  const x = (W - panelW) / 2;
+  const y = 220;
+  ctx.fillStyle = 'rgba(12, 10, 24, 0.94)';
+  ctx.fillRect(x, y, panelW, panelH);
+  ctx.strokeStyle = '#6fd3ff';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x + 1, y + 1, panelW - 2, panelH - 2);
+  ctx.fillStyle = '#6fd3ff';
+  ctx.font = 'bold 16px "Courier New", monospace';
+  ctx.fillText(`LANDER LAB — RESEARCH ◈ ${state.research.credits} CREDITS`, x + 20, y + 30);
+  ctx.fillStyle = c.hudDim;
+  ctx.font = '13px "Courier New", monospace';
+  ctx.fillText('Each catalogued sample earns 1 credit. Press 1 / 2 / 3 to research.', x + 20, y + 52);
+  RESEARCH_ITEMS.forEach((item, i) => {
+    const owned = researchOwned(state, item.id);
+    const afford = state.research.credits >= item.cost;
+    const ry = y + 82 + i * 38;
+    ctx.fillStyle = owned ? '#7ee081' : afford ? '#ffe9c9' : '#8a8a96';
+    ctx.font = 'bold 15px "Courier New", monospace';
+    ctx.fillText(
+      `[${item.key}] ${item.name} — ${item.blurb}`,
+      x + 20,
+      ry,
+    );
+    ctx.textAlign = 'right';
+    ctx.fillText(owned ? 'OWNED' : `◈ ${item.cost}`, x + panelW - 20, ry);
+    ctx.textAlign = 'left';
+  });
+  ctx.fillStyle = c.hudDim;
+  ctx.font = '13px "Courier New", monospace';
+  ctx.fillText('Press L to close the lab.', x + 20, y + panelH - 14);
 }
 
 function drawWarning(ctx, text, color, clock) {
@@ -633,7 +766,8 @@ function drawWarning(ctx, text, color, clock) {
 // ---------------------------------------------------------------- screens
 
 /** Title screen: the world behind, the mission brief in front. */
-export function drawTitle(ctx, state, world) {
+export function drawTitle(ctx, state, worlds) {
+  const world = worlds.emberfall;
   // Lift the scene so the rover and lander sit above the world-map strip.
   ctx.save();
   ctx.translate(0, -110);
@@ -659,7 +793,7 @@ export function drawTitle(ctx, state, world) {
   ctx.font = '20px "Courier New", monospace';
   ctx.fillText(`A rover expedition on ${CONFIG.worldName} — ${CONFIG.worldDesignation}`, W / 2, 268);
 
-  // Mission brief: the sites worth reaching, the resources, the rule.
+  // Mission brief: two worlds, storms, signals, research — the systems that matter.
   const panelW = 640;
   const panelX = (W - panelW) / 2;
   const panelY = 300;
@@ -671,21 +805,20 @@ export function drawTitle(ctx, state, world) {
   ctx.fillStyle = '#e8b23a';
   ctx.font = 'bold 15px "Courier New", monospace';
   ctx.textAlign = 'left';
-  ctx.fillText('MISSION BRIEF', panelX + 20, panelY + 30);
+  ctx.fillText('MISSION BRIEF — TWO WORLDS', panelX + 20, panelY + 30);
   ctx.fillStyle = '#ffe9c9';
   ctx.font = '14px "Courier New", monospace';
-  ctx.fillText('Land the rover. Catalogue 4 samples + decode 2 anomalies.', panelX + 20, panelY + 56);
-  ctx.fillText('Battery + oxygen are the route: recharge only at the lander', panelX + 20, panelY + 78);
-  ctx.fillText('or a solar array. Drill every site, then bring it home.', panelX + 20, panelY + 100);
+  ctx.fillText('Catalogue 6 samples + decode 3 anomalies across EMBERFALL and its', panelX + 20, panelY + 56);
+  ctx.fillText('moonlet ASHEN — shuttle hop (H) boards at the lander. The rarest', panelX + 20, panelY + 78);
+  ctx.fillText('sample, VOID GLASS, only grows on Ashen.', panelX + 20, panelY + 100);
   ctx.fillStyle = '#6fd3ff';
-  world.sites.forEach((site, i) => {
-    const col = i % 2;
-    const row = Math.floor(i / 2);
-    ctx.fillText(`${site.kind === 'anomaly' ? '◆' : '●'} ${site.name}`, panelX + 20 + col * 320, panelY + 130 + row * 22);
-  });
+  ctx.fillText('Dust storms blind the scan and drain the battery. Solar arrays sleep', panelX + 20, panelY + 130);
+  ctx.fillText('at night. Drill ?? signals to see what is really there — and spend', panelX + 20, panelY + 152);
+  ctx.fillText('samples in the lander lab (L) on shielding, cells and a longer scanner.', panelX + 20, panelY + 174);
 
-  // World map strip: the whole planet at a glance.
-  drawWorldStrip(ctx, world, 540);
+  // World map strips: both worlds at a glance.
+  drawWorldStrip(ctx, worlds.emberfall, 516, 36, 'EMBERFALL — 4 SAMPLES · 2 ANOMALIES · 2 ?? SIGNALS');
+  drawWorldStrip(ctx, worlds.ashen, 584, 36, 'ASHEN — 2 SAMPLES · 1 ANOMALY · VOID GLASS');
 
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 24px "Courier New", monospace';
@@ -698,38 +831,41 @@ export function drawTitle(ctx, state, world) {
   ctx.textAlign = 'left';
 }
 
-/** A strip of the whole world across the bottom of the title screen. */
-function drawWorldStrip(ctx, world, y) {
+/** A strip of one whole world across the bottom of the title screen. */
+function drawWorldStrip(ctx, world, y, h, label) {
   const x0 = 80;
   const w = W - 160;
-  const h = 64;
   ctx.fillStyle = 'rgba(12, 10, 24, 0.8)';
   ctx.fillRect(x0 - 8, y - 8, w + 16, h + 26);
   ctx.strokeStyle = '#e8b23a';
   ctx.strokeRect(x0 - 7.5, y - 7.5, w + 15, h + 25);
+  ctx.fillStyle = '#e8b23a';
+  ctx.font = 'bold 11px "Courier New", monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(label, x0, y - 12);
   const scaleX = w / world.width;
   ctx.strokeStyle = '#8a6a4a';
   ctx.lineWidth = 2;
   ctx.beginPath();
   for (let sx = 0; sx <= w; sx += 4) {
-    const ty = y + h - 14 - (terrainHeight(world, sx / scaleX) - 520) * 0.1;
+    const ty = y + h - 8 - (terrainHeight(world, sx / scaleX) - 520) * 0.08;
     if (sx === 0) ctx.moveTo(x0 + sx, ty);
     else ctx.lineTo(x0 + sx, ty);
   }
   ctx.stroke();
   ctx.fillStyle = '#9fe8ff';
-  ctx.fillRect(x0 + world.lander.x * scaleX - 3, y + h - 22, 6, 6);
+  ctx.fillRect(x0 + world.lander.x * scaleX - 3, y + h - 14, 6, 6);
   ctx.fillStyle = '#7ee081';
-  for (const s of world.stations) ctx.fillRect(x0 + s.x * scaleX - 3, y + h - 18, 6, 6);
+  for (const s of world.stations) ctx.fillRect(x0 + s.x * scaleX - 3, y + h - 12, 6, 6);
   for (const site of world.sites) {
-    ctx.fillStyle = site.kind === 'anomaly' ? '#6fd3ff' : '#e8b23a';
+    ctx.fillStyle = site.kind === 'anomaly' ? '#6fd3ff' : site.kind === 'signal' ? '#f4f4ff' : '#e8b23a';
     ctx.beginPath();
-    ctx.arc(x0 + site.x * scaleX, y + h - 16, 5, 0, Math.PI * 2);
+    ctx.arc(x0 + site.x * scaleX, y + h - 10, 4, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.arc(x0 + 260 * scaleX, y + h - 16, 5, 0, Math.PI * 2);
+  ctx.arc(x0 + 260 * scaleX, y + h - 10, 4, 0, Math.PI * 2);
   ctx.fill();
 }
 
@@ -748,7 +884,7 @@ export function drawEnd(ctx, state, world) {
   ctx.font = '20px "Courier New", monospace';
   ctx.fillText(
     won
-      ? `Every site catalogued — the rover is home at ${world.lander.name}.`
+      ? `Every site catalogued on Emberfall AND Ashen — the rover is home.`
       : state.loseReason || 'The rover went silent on Emberfall.',
     W / 2,
     190,
@@ -770,12 +906,13 @@ export function drawEnd(ctx, state, world) {
   const rows = [
     [`Samples catalogued`, `${state.samples} / ${CONFIG.mission.sampleSites}`, state.samples * CONFIG.mission.scorePerSample],
     [`Anomalies decoded`, `${state.anomalies} / ${CONFIG.mission.anomalySites}`, state.anomalies * CONFIG.mission.scorePerAnomaly],
+    [`Research unlocks`, `${state.research.unlocked.length} / 3`, state.research.unlocked.length * CONFIG.mission.scorePerResearch],
     [`Beacons deployed`, `${state.beacons.length}`, state.beacons.length * CONFIG.mission.scorePerBeacon],
     [`Mission time`, formatClock(state.clock), won ? Math.max(0, CONFIG.mission.parSeconds - Math.floor(state.clock)) * CONFIG.mission.timeBonusPerSecondLeft : 0],
   ];
   ctx.font = '16px "Courier New", monospace';
   rows.forEach(([label, value, pts], i) => {
-    const ry = panelY + 66 + i * 32;
+    const ry = panelY + 66 + i * 28;
     ctx.fillStyle = '#ffe9c9';
     ctx.fillText(label, panelX + 24, ry);
     ctx.fillStyle = '#9fe8ff';

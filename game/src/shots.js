@@ -5,6 +5,10 @@
 
 import { CONFIG } from './config.js';
 import { nearestRecharge } from './world.js';
+import { performHop } from './worlds.js';
+import { stormAt, stormDrainFactor } from './storms.js';
+import { solarPhase, nightDrainFactor } from './cycles.js';
+import { nextAffordableResearch, applyResearch } from './research.js';
 import { stepRover } from './physics.js';
 import { drillSite, deployBeacon, scanForSite, expeditionComplete } from './scan.js';
 import { formatClock } from './render.js';
@@ -21,22 +25,62 @@ export function parseShotQuery(query) {
  * One autopilot step: decide throttle + drill for the current state.
  * The rover heads for the nearest undrilled site, drills it, plants a beacon,
  * and detours to the nearest recharge point when battery or oxygen runs low.
- * When every site is done it drives home to the lander.
+ * When one world is surveyed it shuttles to the other; when both are done it
+ * drives home to the Emberfall lander. At the lander it spends research credits.
  */
 export function autopilotDrive(state, world) {
   const rover = state.rover;
-  const input = { left: false, right: false, drill: false, beacon: false };
-  const lowBattery = rover.battery < 38;
+  const input = { left: false, right: false, drill: false, beacon: false, hop: false, research: null };
+  const lowBattery = rover.battery < 45;
   const lowOxygen = rover.oxygen < 28;
+  const solar = solarPhase(state.clock);
+  const emberDone = world.sites && state.worlds.emberfall.sites.every((s) => s.done);
+  const ashenDone = state.worlds.ashen.sites.every((s) => s.done);
+  const distLander = Math.abs(rover.x - world.lander.x);
+
+  // Research at the lander: spend credits as soon as they are earned.
+  if (distLander < 40) {
+    const item = nextAffordableResearch(state);
+    if (item) {
+      input.research = item;
+      return input;
+    }
+  }
+
+  // Hop between worlds: Emberfall surveyed → shuttle to Ashen; Ashen surveyed
+  // → shuttle back, then drive home to the Emberfall lander.
+  if (state.zone === 'emberfall' && emberDone && !ashenDone) {
+    if (distLander < 100) {
+      input.hop = true;
+      return input;
+    }
+    return steerTo(state, world.lander.x, input);
+  }
+  if (state.zone === 'ashen' && ashenDone) {
+    if (distLander < 100) {
+      input.hop = true;
+      return input;
+    }
+    return steerTo(state, world.lander.x, input);
+  }
 
   let targetX = null;
-  if (lowBattery || lowOxygen) {
+  if (lowOxygen) {
+    // Oxygen refills only at the lander — never detour to a solar array for it.
+    targetX = world.lander.x;
+    if (distLander < 40) return input;
+  } else if (lowBattery) {
     const recharge = nearestRecharge(world, rover.x);
-    targetX = recharge.point.x;
-    // Sit still inside the recharge radius so the charge actually lands.
-    if (recharge.distance < 40) return input;
+    // A solar array is dark at night: drive to the lander instead of waiting.
+    if (recharge.point.kind === 'solar' && solar.daylight <= 0) {
+      targetX = world.lander.x;
+    } else {
+      targetX = recharge.point.x;
+    }
+    if (recharge.distance < 40 && recharge.point.kind !== 'solar') return input;
+    if (recharge.distance < 40 && solar.daylight > 0) return input;
   } else {
-    // Nearest undrilled site, else home.
+    // Nearest undrilled site on this world, else home.
     let best = null;
     let bestD = Infinity;
     for (const site of world.sites) {
@@ -58,9 +102,14 @@ export function autopilotDrive(state, world) {
     }
   }
 
-  if (targetX === null) return input;
+  return steerTo(state, targetX, input);
+}
+
+/** Steer toward a target x: throttle, brake, and ease off near the target. */
+function steerTo(state, targetX, input) {
+  const rover = state.rover;
+  if (targetX === null || targetX === undefined) return input;
   const dx = targetX - rover.x;
-  // Ease off near the target so the rover does not overshoot and oscillate.
   if (Math.abs(dx) > 26) {
     if (dx > 0) input.right = true;
     else input.left = true;
@@ -77,16 +126,37 @@ export function autopilotDrive(state, world) {
  */
 export function autopilotStep(state, world, dt) {
   const input = autopilotDrive(state, world);
-  const events = stepRover(state.rover, input, world, dt);
+  const storm = stormAt(world, state.clock, state.rover.x);
+  const solar = solarPhase(state.clock);
+  const env = {
+    stormFactor: stormDrainFactor(storm, state.stormShielded),
+    nightFactor: nightDrainFactor(solar),
+    daylight: solar.daylight,
+  };
+  const events = stepRover(state.rover, input, world, dt, env);
   state.clock += dt;
+
+  if (input.hop) {
+    if (performHop(state)) {
+      const nowOn = state.zone === 'ashen' ? CONFIG.moon.name : CONFIG.worldName;
+      state.log.push({ time: formatClock(state.clock), text: `Shuttle hop — rover down on ${nowOn}. Oxygen refilled.`, kind: 'find' });
+    }
+  }
+  if (input.research) {
+    const bought = applyResearch(state, input.research);
+    if (bought) {
+      state.log.push({ time: formatClock(state.clock), text: `RESEARCH — ${bought.name} unlocked. ${bought.blurb}`, kind: 'find' });
+    }
+  }
 
   if (input.drill) {
     const result = drillSite(state, world);
     if (result && result.site) {
-      deployBeacon(state);
+      if (!result.signal) deployBeacon(state);
     }
   }
-  state.scan = scanForSite(state, world);
+  // A storm blinds the scan while the rover is inside the front.
+  state.scan = storm && storm.inside ? null : scanForSite(state, world);
 
   if (state.scanRing) {
     state.scanRing.t += dt;
@@ -119,7 +189,7 @@ export function autopilotStep(state, world, dt) {
     state.loseReason = state.rover.battery <= 0
       ? 'Battery flat, far from any charger — the rover went silent.'
       : 'Oxygen ran out beyond the lander’s safe radius.';
-  } else if (expeditionComplete(state, world)) {
+  } else if (expeditionComplete(state)) {
     state.screen = 'end';
     state.outcome = 'complete';
     const bonus = Math.max(0, CONFIG.mission.parSeconds - Math.floor(state.clock)) * CONFIG.mission.timeBonusPerSecondLeft;
@@ -131,7 +201,8 @@ export function autopilotStep(state, world, dt) {
 
 /**
  * Play a shot scene to its frame: start = title over the lander,
- * play = mid-drive with two sites drilled, end = expedition complete.
+ * play = mid-drive on Ashen, the second world, inside a dust storm,
+ * end = expedition complete across both worlds.
  * Returns the number of steps simulated.
  */
 export function simulateShot(state, world, shot) {
@@ -144,21 +215,32 @@ export function simulateShot(state, world, shot) {
   state.screen = 'play';
   if (shot === 'play') {
     let steps = 0;
-    while (steps < 60 * 90) {
-      autopilotStep(state, world, dt);
+    // Survey Emberfall, shuttle to Ashen, drill one moon site, keep driving.
+    while (steps < 60 * 300) {
+      autopilotStep(state, state.world, dt);
       steps++;
-      const done = world.sites.filter((s) => s.done).length;
-      if (done >= 2 && Math.abs(state.rover.vx) > 40) break;
+      const moonDone = state.worlds.ashen.sites.filter((s) => s.done).length;
+      if (state.zone === 'ashen' && moonDone >= 1 && Math.abs(state.rover.vx) > 40) break;
       if (state.screen === 'end') break;
     }
+    // Wait for the storm front to reach the rover so the frame shows it:
+    // the rover meets the front head-on on its way home from the moon sites.
+    let waited = 0;
+    while (waited < 60 * 110 && state.zone === 'ashen' && state.screen !== 'end') {
+      const storm = stormAt(state.world, state.clock, state.rover.x);
+      if (storm && storm.inside) break;
+      autopilotStep(state, state.world, dt);
+      steps++;
+      waited++;
+    }
     // One more breath of driving so the frame reads as mid-drive, not parked.
-    for (let i = 0; i < 45; i++) autopilotStep(state, world, dt);
+    for (let i = 0; i < 45; i++) autopilotStep(state, state.world, dt);
     return steps + 45;
   }
   // end: play until the expedition completes (or the rover is lost), capped.
   let steps = 0;
-  while (steps < 60 * 400 && state.screen !== 'end') {
-    autopilotStep(state, world, dt);
+  while (steps < 60 * 600 && state.screen !== 'end') {
+    autopilotStep(state, state.world, dt);
     steps++;
   }
   return steps;
