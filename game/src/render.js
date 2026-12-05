@@ -1,0 +1,809 @@
+// Canvas rendering: one readable frame — alien sky, parallax ridges, biome
+// terrain, the rover silhouette, sites worth reaching, and a field-telemetry HUD.
+// Everything is drawn from the game state; nothing is loaded from the network.
+
+import { CONFIG, biomeName } from './config.js';
+import { terrainHeight } from './world.js';
+
+const W = CONFIG.canvasWidth;
+const H = CONFIG.canvasHeight;
+
+/** Camera x that keeps the rover on screen, clamped to the world. */
+export function cameraFor(state, world) {
+  const target = state.rover.x - W * 0.42;
+  return Math.max(0, Math.min(world.width - W, target));
+}
+
+/** Format mission clock seconds as MM:SS. */
+export function formatClock(seconds) {
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+/** Draw the world scene: sky, planet, ridges, terrain, sites, rover, dust. */
+export function drawScene(ctx, state, world, camX) {
+  const c = CONFIG.colors;
+  const time = state.clock;
+
+  // Sky gradient: dusk violet down to rust horizon.
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, c.skyTop);
+  sky.addColorStop(0.45, c.skyMid);
+  sky.addColorStop(0.72, c.skyLow);
+  sky.addColorStop(1, c.horizon);
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H);
+
+  // Stars, twinkling gently.
+  for (const s of world.stars) {
+    const a = 0.35 + 0.65 * Math.abs(Math.sin(time * 0.7 + s.twinkle));
+    ctx.globalAlpha = a;
+    ctx.fillStyle = c.star;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // The ringed planet hanging over the ridges.
+  const px = 1020;
+  const py = 150;
+  ctx.save();
+  ctx.translate(px, py);
+  ctx.rotate(-0.35);
+  ctx.fillStyle = c.planetRing;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 150, 26, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = c.planet;
+  ctx.beginPath();
+  ctx.arc(0, 0, 62, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(120, 70, 40, 0.5)';
+  ctx.beginPath();
+  ctx.arc(-18, -12, 46, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Parallax ridge layers, drifting slower than the rover.
+  drawRidgeLayer(ctx, camX * 0.25, 430, 90, '#2a1c3d', 0.0016, 7);
+  drawRidgeLayer(ctx, camX * 0.5, 480, 70, '#3d2340', 0.0021, 13);
+
+  // Terrain: one column per 8 px, coloured by biome, darkened with depth.
+  for (let sx = 0; sx < W; sx += 8) {
+    const wx = camX + sx;
+    const y = terrainHeight(world, wx);
+    const biome = worldBiomeAt(wx);
+    ctx.fillStyle = biomeFill(biome, y);
+    ctx.fillRect(sx, y, 8, H - y);
+    // Sunlit top edge.
+    ctx.fillStyle = biomeEdge(biome);
+    ctx.fillRect(sx, y, 8, 3);
+  }
+
+  // Craters read as dark bowls.
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+  for (const crater of world.craters) {
+    const sx = crater.x - camX;
+    if (sx < -crater.radius || sx > W + crater.radius) continue;
+    const y = terrainHeight(world, crater.x);
+    ctx.beginPath();
+    ctx.ellipse(sx, y + 6, crater.radius * 0.8, crater.depth * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  drawLander(ctx, world, camX, time);
+  for (const station of world.stations) drawSolarStation(ctx, station, camX, time);
+  for (const site of world.sites) drawSite(ctx, site, camX, time);
+  for (const beacon of state.beacons) drawBeacon(ctx, beacon, camX, time);
+  drawDust(ctx, state, camX);
+  drawRover(ctx, state.rover.x - camX, state.rover.y, state.rover.angle, state.rover.vx, time);
+  if (state.scanRing) drawScanRing(ctx, state.scanRing, camX);
+}
+
+/** A distant ridge silhouette from a seeded sine sum. */
+function drawRidgeLayer(ctx, offset, baseY, amp, color, freq, seed) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(0, H);
+  for (let sx = 0; sx <= W; sx += 16) {
+    const x = sx + offset;
+    const y = baseY
+      + Math.sin(x * freq + seed) * amp * 0.6
+      + Math.sin(x * freq * 2.7 + seed * 2) * amp * 0.4;
+    ctx.lineTo(sx, y);
+  }
+  ctx.lineTo(W, H);
+  ctx.closePath();
+  ctx.fill();
+}
+
+/** Terrain fill colour per biome, darkened as the ground falls away. */
+function biomeFill(biome, y) {
+  const depth = Math.max(0, Math.min(1, (y - 520) / 260));
+  const base = {
+    dunes: [138, 74, 43],
+    flats: [77, 90, 110],
+    ridges: [58, 58, 68],
+    fossils: [168, 137, 95],
+    vents: [74, 107, 79],
+  }[biome] || [90, 60, 40];
+  const f = 1 - depth * 0.45;
+  return `rgb(${Math.round(base[0] * f)}, ${Math.round(base[1] * f)}, ${Math.round(base[2] * f)})`;
+}
+
+/** Sunlit top edge per biome. */
+function biomeEdge(biome) {
+  return {
+    dunes: '#c97e4a',
+    flats: '#8fb8d8',
+    ridges: '#8a8a9a',
+    fossils: '#d8bd8a',
+    vents: '#8fd8a0',
+  }[biome] || '#c97e4a';
+}
+
+function worldBiomeAt(x) {
+  if (x < 950) return 'dunes';
+  if (x < 1950) return 'flats';
+  if (x < 2950) return 'ridges';
+  if (x < 3950) return 'fossils';
+  return 'vents';
+}
+
+/** The lander: legs, hull, dish, blinking beacon light. */
+function drawLander(ctx, world, camX, time) {
+  const sx = world.lander.x - camX;
+  if (sx < -160 || sx > W + 160) return;
+  const y = world.lander.y;
+  ctx.save();
+  ctx.translate(sx, y);
+  ctx.strokeStyle = '#9a9aa8';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(-34, -6);
+  ctx.lineTo(-52, 0);
+  ctx.moveTo(34, -6);
+  ctx.lineTo(52, 0);
+  ctx.stroke();
+  ctx.fillStyle = '#c8ccd8';
+  ctx.fillRect(-38, -34, 76, 30);
+  ctx.fillStyle = '#5a6a7a';
+  ctx.fillRect(-38, -34, 76, 8);
+  ctx.fillStyle = '#9fe8ff';
+  ctx.fillRect(-24, -28, 20, 14);
+  ctx.strokeStyle = '#c8ccd8';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(20, -34);
+  ctx.lineTo(34, -58);
+  ctx.stroke();
+  ctx.fillStyle = '#e8e8f0';
+  ctx.beginPath();
+  ctx.arc(36, -60, 9, 0, Math.PI * 2);
+  ctx.fill();
+  // Blinking beacon.
+  const blink = Math.sin(time * 4) > 0;
+  ctx.fillStyle = blink ? '#ff5a4e' : '#7a2a24';
+  ctx.beginPath();
+  ctx.arc(0, -40, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  drawLabel(ctx, sx, y - 78, world.lander.name, '#9fe8ff');
+}
+
+/** A solar recharge station: panel array on a mast. */
+function drawSolarStation(ctx, station, camX, time) {
+  const sx = station.x - camX;
+  if (sx < -120 || sx > W + 120) return;
+  const y = station.y;
+  ctx.save();
+  ctx.translate(sx, y);
+  ctx.strokeStyle = '#7a8290';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, -46);
+  ctx.stroke();
+  ctx.fillStyle = '#1f3a6e';
+  ctx.save();
+  ctx.rotate(-0.18);
+  ctx.fillRect(-46, -72, 92, 26);
+  ctx.fillStyle = '#4a7ac8';
+  for (let i = -40; i < 40; i += 12) ctx.fillRect(i, -68, 8, 18);
+  ctx.restore();
+  const pulse = 0.5 + 0.5 * Math.sin(time * 2.5);
+  ctx.fillStyle = `rgba(126, 224, 129, ${0.4 + pulse * 0.6})`;
+  ctx.beginPath();
+  ctx.arc(0, -78, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  drawLabel(ctx, sx, y - 92, station.name, '#7ee081');
+}
+
+/** A sample site / anomaly: marker pole, diamond, name; done sites go quiet. */
+function drawSite(ctx, site, camX, time) {
+  const sx = site.x - camX;
+  if (sx < -160 || sx > W + 160) return;
+  const y = site.y;
+  const isAnomaly = site.kind === 'anomaly';
+  const color = site.done ? '#6a6a72' : isAnomaly ? '#6fd3ff' : '#e8b23a';
+  const pulse = site.done ? 0 : 0.6 + 0.4 * Math.sin(time * 3 + site.index);
+  ctx.save();
+  ctx.translate(sx, y);
+  ctx.strokeStyle = color;
+  ctx.globalAlpha = 0.7 + 0.3 * pulse;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, -52);
+  ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(0, -72);
+  ctx.lineTo(11, -58);
+  ctx.lineTo(0, -44);
+  ctx.lineTo(-11, -58);
+  ctx.closePath();
+  ctx.fill();
+  if (site.done) {
+    ctx.strokeStyle = '#7ee081';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(-14, -58);
+    ctx.lineTo(-6, -50);
+    ctx.lineTo(6, -66);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+  drawLabel(ctx, sx, y - 88, site.name + (site.done ? ' ✓' : ''), color);
+}
+
+/** A deployed beacon: a small flag on the route home. */
+function drawBeacon(ctx, beacon, camX, time) {
+  const sx = beacon.x - camX;
+  if (sx < -60 || sx > W + 60) return;
+  const y = beacon.y;
+  ctx.save();
+  ctx.translate(sx, y);
+  ctx.strokeStyle = '#e8e8f0';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, -34);
+  ctx.stroke();
+  ctx.fillStyle = '#ff5a4e';
+  ctx.beginPath();
+  ctx.moveTo(0, -34);
+  ctx.lineTo(18, -29);
+  ctx.lineTo(0, -24);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+/** Kicked-up dust behind the wheels. */
+function drawDust(ctx, state, camX) {
+  for (const p of state.rover.dust) {
+    const a = Math.max(0, p.life / p.maxLife) * 0.45;
+    ctx.fillStyle = `rgba(216, 178, 138, ${a})`;
+    ctx.beginPath();
+    ctx.arc(p.x - camX, p.y, p.size * (1.6 - p.life / p.maxLife), 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/** The rover: six wheels, amber hull, glass cab, mast dish, drill arm. */
+function drawRover(ctx, sx, y, angle, vx, time) {
+  ctx.save();
+  ctx.translate(sx, y);
+  ctx.rotate(angle);
+  // Wheels.
+  ctx.fillStyle = '#1c1c22';
+  const wheelXs = [-20, 0, 20];
+  for (const wx of wheelXs) {
+    ctx.beginPath();
+    ctx.arc(wx, -2, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#5a5a66';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(wx, -2, 5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  // Hull.
+  ctx.fillStyle = CONFIG.colors.roverBody;
+  roundRect(ctx, -30, -26, 60, 18, 6);
+  ctx.fill();
+  ctx.fillStyle = CONFIG.colors.roverDark;
+  ctx.fillRect(-30, -12, 60, 4);
+  // Cab + glass.
+  ctx.fillStyle = '#c8ccd8';
+  roundRect(ctx, 6, -40, 22, 16, 4);
+  ctx.fill();
+  ctx.fillStyle = CONFIG.colors.roverGlass;
+  ctx.fillRect(10, -37, 14, 10);
+  // Mast + dish.
+  ctx.strokeStyle = '#c8ccd8';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-14, -26);
+  ctx.lineTo(-18, -48);
+  ctx.stroke();
+  ctx.fillStyle = '#e8e8f0';
+  ctx.beginPath();
+  ctx.arc(-19, -50, 6, 0, Math.PI * 2);
+  ctx.fill();
+  // Drill arm, lowered toward the ground ahead.
+  ctx.strokeStyle = '#8a6420';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(28, -18);
+  ctx.lineTo(40, -4);
+  ctx.stroke();
+  ctx.fillStyle = '#d8d8e0';
+  ctx.beginPath();
+  ctx.moveTo(40, -8);
+  ctx.lineTo(46, 0);
+  ctx.lineTo(40, 4);
+  ctx.lineTo(36, -2);
+  ctx.closePath();
+  ctx.fill();
+  // Headlight beam when moving.
+  if (Math.abs(vx) > 10) {
+    const dir = Math.sign(vx);
+    const grad = ctx.createLinearGradient(0, -20, dir * 90, -20);
+    grad.addColorStop(0, 'rgba(255, 233, 201, 0.25)');
+    grad.addColorStop(1, 'rgba(255, 233, 201, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(dir * 30, -24);
+    ctx.lineTo(dir * 95, -38);
+    ctx.lineTo(dir * 95, -6);
+    ctx.lineTo(dir * 30, -14);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** Expanding scan ring over a drilled site. */
+function drawScanRing(ctx, ring, camX) {
+  const t = ring.t / ring.max;
+  const r = 12 + t * 120;
+  ctx.strokeStyle = ring.kind === 'anomaly' ? `rgba(111, 211, 255, ${1 - t})` : `rgba(232, 178, 58, ${1 - t})`;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(ring.x - camX, ring.y - 30, r, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(ring.x - camX, ring.y - 30, r * 0.6, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+/** Small centred label above a world object. */
+function drawLabel(ctx, sx, y, text, color) {
+  ctx.font = 'bold 13px "Courier New", monospace';
+  const w = ctx.measureText(text).width + 12;
+  ctx.fillStyle = 'rgba(12, 10, 24, 0.72)';
+  ctx.fillRect(sx - w / 2, y - 11, w, 18);
+  ctx.fillStyle = color;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, sx, y - 2);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// ---------------------------------------------------------------- HUD
+
+/** The full play HUD: top bar, field log, minimap, scan readout, banner, hints. */
+export function drawHUD(ctx, state, world) {
+  const c = CONFIG.colors;
+  const rover = state.rover;
+  drawTopBar(ctx, state, world);
+  drawFieldLog(ctx, state);
+  drawMinimap(ctx, state, world);
+  drawScanReadout(ctx, state, world);
+  if (state.banner && state.banner.t < state.banner.max) drawBanner(ctx, state.banner);
+  drawHints(ctx, state);
+  // Critical warnings flash at the bottom centre.
+  if (rover.battery <= CONFIG.battery.criticalWarn && rover.battery > 0) {
+    drawWarning(ctx, 'LOW BATTERY — RETURN TO LANDER OR A SOLAR ARRAY', '#ff5a4e', state.clock);
+  } else if (rover.oxygen <= CONFIG.oxygen.lowWarn && rover.oxygen > 0) {
+    drawWarning(ctx, 'LOW OXYGEN — RETURN TO THE LANDER', '#6fd3ff', state.clock);
+  }
+}
+
+function drawTopBar(ctx, state, world) {
+  const c = CONFIG.colors;
+  const rover = state.rover;
+  ctx.fillStyle = c.hudPanel;
+  ctx.fillRect(0, 0, W, 58);
+  ctx.fillStyle = c.hudBorder;
+  ctx.fillRect(0, 58, W, 2);
+
+  ctx.fillStyle = c.hudText;
+  ctx.font = 'bold 20px "Courier New", monospace';
+  ctx.fillText('DUSTBOUND SURVEYOR', 16, 26);
+  ctx.fillStyle = c.hudDim;
+  ctx.font = '13px "Courier New", monospace';
+  ctx.fillText(`${CONFIG.worldName} · ${CONFIG.worldDesignation} · ${biomeName(worldBiomeAt(rover.x))}`, 16, 46);
+
+  // Battery + oxygen bars, centre.
+  drawBar(ctx, 330, 14, 150, 16, rover.battery / 100, 'BATTERY', batteryColor(rover.battery));
+  drawBar(ctx, 330, 36, 150, 16, rover.oxygen / 100, 'OXYGEN', c.oxygenGood);
+  // Speed + distance from lander.
+  ctx.fillStyle = c.hudDim;
+  ctx.font = '13px "Courier New", monospace';
+  ctx.fillText(`SPEED ${Math.round(Math.abs(rover.vx) * 0.24)} km/h`, 600, 26);
+  ctx.fillText(`LANDER ${Math.round(Math.abs(rover.x - world.lander.x))}m`, 600, 46);
+
+  // Resource figure + clock, right.
+  ctx.textAlign = 'right';
+  ctx.fillStyle = c.hudText;
+  ctx.font = 'bold 20px "Courier New", monospace';
+  ctx.fillText(`SAMPLES ${state.samples}/${CONFIG.mission.sampleSites}   ANOMALIES ${state.anomalies}/${CONFIG.mission.anomalySites}`, W - 16, 26);
+  ctx.fillStyle = c.hudDim;
+  ctx.font = '13px "Courier New", monospace';
+  ctx.fillText(`SOL ${formatClock(state.clock)}   SCORE ${state.score}`, W - 16, 46);
+  ctx.textAlign = 'left';
+}
+
+function batteryColor(battery) {
+  if (battery <= CONFIG.battery.criticalWarn) return CONFIG.colors.batteryCrit;
+  if (battery <= CONFIG.battery.lowWarn) return CONFIG.colors.batteryLow;
+  return CONFIG.colors.batteryGood;
+}
+
+function drawBar(ctx, x, y, w, h, frac, label, color) {
+  const c = CONFIG.colors;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, Math.max(0, Math.min(1, frac)) * w, h);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+  ctx.fillStyle = c.hudText;
+  ctx.font = 'bold 11px "Courier New", monospace';
+  ctx.fillText(`${label} ${Math.round(frac * 100)}%`, x + w + 8, y + h - 3);
+}
+
+/** The field log: what was found, newest at the bottom. */
+function drawFieldLog(ctx, state) {
+  const c = CONFIG.colors;
+  const x = 16;
+  const y = 76;
+  const w = 330;
+  const lines = state.log.slice(-6);
+  const h = 30 + lines.length * 20 + 10;
+  ctx.fillStyle = c.hudPanel;
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = c.hudBorder;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+  ctx.fillStyle = c.hudBorder;
+  ctx.font = 'bold 13px "Courier New", monospace';
+  ctx.fillText('FIELD LOG — WHAT WAS FOUND', x + 10, y + 20);
+  ctx.font = '12px "Courier New", monospace';
+  lines.forEach((entry, i) => {
+    ctx.fillStyle = entry.kind === 'find' ? '#ffe9a8' : c.logText;
+    ctx.fillText(`${entry.time}  ${entry.text}`, x + 10, y + 42 + i * 20, w - 20);
+  });
+  if (lines.length === 0) {
+    ctx.fillStyle = c.hudDim;
+    ctx.fillText('No discoveries yet — drive to a site and drill.', x + 10, y + 42);
+  }
+}
+
+/** Minimap: the whole world, sites, stations, lander, beacons and the rover. */
+function drawMinimap(ctx, state, world) {
+  const c = CONFIG.colors;
+  const x = W - 276;
+  const y = 76;
+  const w = 260;
+  const h = 96;
+  ctx.fillStyle = c.hudPanel;
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = c.hudBorder;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+  ctx.fillStyle = c.hudBorder;
+  ctx.font = 'bold 12px "Courier New", monospace';
+  ctx.fillText('WORLD MAP — EMBERFALL', x + 8, y + 16);
+  const scaleX = (w - 16) / world.width;
+  const mapY = y + 58;
+  // Terrain silhouette.
+  ctx.strokeStyle = '#8a6a4a';
+  ctx.beginPath();
+  for (let sx = 0; sx <= w - 16; sx += 4) {
+    const wx = (sx / scaleX);
+    const ty = mapY - (terrainHeight(world, wx) - 520) * 0.08;
+    if (sx === 0) ctx.moveTo(x + 8 + sx, ty);
+    else ctx.lineTo(x + 8 + sx, ty);
+  }
+  ctx.stroke();
+  // Lander + stations.
+  ctx.fillStyle = '#9fe8ff';
+  ctx.fillRect(x + 8 + world.lander.x * scaleX - 3, mapY - 14, 6, 6);
+  ctx.fillStyle = '#7ee081';
+  for (const s of world.stations) ctx.fillRect(x + 8 + s.x * scaleX - 3, mapY - 10, 6, 6);
+  // Sites.
+  for (const site of world.sites) {
+    ctx.fillStyle = site.done ? '#5a5a66' : site.kind === 'anomaly' ? '#6fd3ff' : '#e8b23a';
+    ctx.beginPath();
+    ctx.arc(x + 8 + site.x * scaleX, mapY - 8, site.done ? 3 : 4.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Beacons.
+  ctx.fillStyle = '#ff5a4e';
+  for (const b of state.beacons) ctx.fillRect(x + 8 + b.x * scaleX - 2, mapY - 18, 4, 4);
+  // Rover dot, pulsing.
+  const rx = x + 8 + state.rover.x * scaleX;
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(rx, mapY - 8, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+  ctx.beginPath();
+  ctx.arc(rx, mapY - 8, 8 + Math.sin(state.clock * 5) * 2, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+/** Scan readout: the nearest undiscovered site and its distance. */
+function drawScanReadout(ctx, state, world) {
+  const scan = state.scan;
+  if (!scan) return;
+  const x = W - 276;
+  const y = 186;
+  ctx.fillStyle = CONFIG.colors.hudPanel;
+  ctx.fillRect(x, y, 260, 34);
+  ctx.strokeStyle = '#6fd3ff';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, 260, 34);
+  ctx.fillStyle = '#6fd3ff';
+  ctx.font = 'bold 13px "Courier New", monospace';
+  ctx.fillText(`SCAN ▸ ${scan.site.name} — ${scan.distance}m ${scan.distance > 0 ? (scan.site.x > state.rover.x ? '→' : '←') : ''}`, x + 10, y + 22);
+}
+
+/** Discovery banner: the drill's answer, centre screen. */
+function drawBanner(ctx, banner) {
+  const t = banner.t / banner.max;
+  const alpha = t < 0.15 ? t / 0.15 : t > 0.75 ? (1 - t) / 0.25 : 1;
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.font = 'bold 18px "Courier New", monospace';
+  const w = ctx.measureText(banner.text).width + 36;
+  const x = (W - w) / 2;
+  const y = 300;
+  ctx.fillStyle = 'rgba(12, 10, 24, 0.88)';
+  ctx.fillRect(x, y, w, 40);
+  ctx.strokeStyle = '#e8b23a';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x + 1, y + 1, w - 2, 38);
+  ctx.fillStyle = '#ffe9a8';
+  ctx.textAlign = 'center';
+  ctx.fillText(banner.text, W / 2, y + 26);
+  ctx.restore();
+  ctx.textAlign = 'left';
+}
+
+function drawHints(ctx, state) {
+  const c = CONFIG.colors;
+  ctx.fillStyle = c.hudDim;
+  ctx.font = '13px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  const hint = state.screen === 'play'
+    ? 'A/D or ←/→ drive · SPACE drill · B beacon · R restart'
+    : 'A/D or ←/→ drive · SPACE drill · B beacon';
+  ctx.fillText(hint, W / 2, H - 14);
+  ctx.textAlign = 'left';
+}
+
+function drawWarning(ctx, text, color, clock) {
+  ctx.save();
+  ctx.globalAlpha = 0.65 + 0.35 * Math.sin(clock * 9);
+  ctx.font = 'bold 18px "Courier New", monospace';
+  const w = ctx.measureText(text).width + 32;
+  ctx.fillStyle = 'rgba(12, 10, 24, 0.9)';
+  ctx.fillRect((W - w) / 2, H - 64, w, 34);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.strokeRect((W - w) / 2 + 1, H - 63, w - 2, 32);
+  ctx.fillStyle = color;
+  ctx.textAlign = 'center';
+  ctx.fillText(text, W / 2, H - 41);
+  ctx.restore();
+  ctx.textAlign = 'left';
+}
+
+// ---------------------------------------------------------------- screens
+
+/** Title screen: the world behind, the mission brief in front. */
+export function drawTitle(ctx, state, world) {
+  // Lift the scene so the rover and lander sit above the world-map strip.
+  ctx.save();
+  ctx.translate(0, -110);
+  drawScene(ctx, state, world, 0);
+  ctx.restore();
+  // Dusk veil so the text reads.
+  const veil = ctx.createLinearGradient(0, 0, 0, H);
+  veil.addColorStop(0, 'rgba(10, 8, 20, 0.82)');
+  veil.addColorStop(0.55, 'rgba(10, 8, 20, 0.45)');
+  veil.addColorStop(1, 'rgba(10, 8, 20, 0.78)');
+  ctx.fillStyle = veil;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#e8b23a';
+  ctx.font = 'bold 15px "Courier New", monospace';
+  ctx.fillText('MAKE.FUN · BEST SPACE EXPLORATION GAME', W / 2, 92);
+  ctx.fillStyle = '#ffe9c9';
+  ctx.font = 'bold 64px "Courier New", monospace';
+  ctx.fillText('DUSTBOUND', W / 2, 168);
+  ctx.fillText('SURVEYOR', W / 2, 232);
+  ctx.fillStyle = '#9fe8ff';
+  ctx.font = '20px "Courier New", monospace';
+  ctx.fillText(`A rover expedition on ${CONFIG.worldName} — ${CONFIG.worldDesignation}`, W / 2, 268);
+
+  // Mission brief: the sites worth reaching, the resources, the rule.
+  const panelW = 640;
+  const panelX = (W - panelW) / 2;
+  const panelY = 300;
+  ctx.fillStyle = 'rgba(12, 10, 24, 0.82)';
+  ctx.fillRect(panelX, panelY, panelW, 196);
+  ctx.strokeStyle = '#e8b23a';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(panelX + 1, panelY + 1, panelW - 2, 194);
+  ctx.fillStyle = '#e8b23a';
+  ctx.font = 'bold 15px "Courier New", monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText('MISSION BRIEF', panelX + 20, panelY + 30);
+  ctx.fillStyle = '#ffe9c9';
+  ctx.font = '14px "Courier New", monospace';
+  ctx.fillText('Land the rover. Catalogue 4 samples + decode 2 anomalies.', panelX + 20, panelY + 56);
+  ctx.fillText('Battery + oxygen are the route: recharge only at the lander', panelX + 20, panelY + 78);
+  ctx.fillText('or a solar array. Drill every site, then bring it home.', panelX + 20, panelY + 100);
+  ctx.fillStyle = '#6fd3ff';
+  world.sites.forEach((site, i) => {
+    const col = i % 2;
+    const row = Math.floor(i / 2);
+    ctx.fillText(`${site.kind === 'anomaly' ? '◆' : '●'} ${site.name}`, panelX + 20 + col * 320, panelY + 130 + row * 22);
+  });
+
+  // World map strip: the whole planet at a glance.
+  drawWorldStrip(ctx, world, 540);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 24px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  const blink = Math.sin(state.clock * 4) > -0.2;
+  if (blink) ctx.fillText('PRESS ENTER TO LAND', W / 2, 660);
+  ctx.fillStyle = '#b8a88f';
+  ctx.font = '14px "Courier New", monospace';
+  ctx.fillText('WASD / arrows drive · SPACE drill · B beacon · mouse aims the scan', W / 2, 694);
+  ctx.textAlign = 'left';
+}
+
+/** A strip of the whole world across the bottom of the title screen. */
+function drawWorldStrip(ctx, world, y) {
+  const x0 = 80;
+  const w = W - 160;
+  const h = 64;
+  ctx.fillStyle = 'rgba(12, 10, 24, 0.8)';
+  ctx.fillRect(x0 - 8, y - 8, w + 16, h + 26);
+  ctx.strokeStyle = '#e8b23a';
+  ctx.strokeRect(x0 - 7.5, y - 7.5, w + 15, h + 25);
+  const scaleX = w / world.width;
+  ctx.strokeStyle = '#8a6a4a';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let sx = 0; sx <= w; sx += 4) {
+    const ty = y + h - 14 - (terrainHeight(world, sx / scaleX) - 520) * 0.1;
+    if (sx === 0) ctx.moveTo(x0 + sx, ty);
+    else ctx.lineTo(x0 + sx, ty);
+  }
+  ctx.stroke();
+  ctx.fillStyle = '#9fe8ff';
+  ctx.fillRect(x0 + world.lander.x * scaleX - 3, y + h - 22, 6, 6);
+  ctx.fillStyle = '#7ee081';
+  for (const s of world.stations) ctx.fillRect(x0 + s.x * scaleX - 3, y + h - 18, 6, 6);
+  for (const site of world.sites) {
+    ctx.fillStyle = site.kind === 'anomaly' ? '#6fd3ff' : '#e8b23a';
+    ctx.beginPath();
+    ctx.arc(x0 + site.x * scaleX, y + h - 16, 5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(x0 + 260 * scaleX, y + h - 16, 5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/** End screen: expedition complete or rover lost, with the score breakdown. */
+export function drawEnd(ctx, state, world) {
+  drawScene(ctx, state, world, cameraFor(state, world));
+  ctx.fillStyle = 'rgba(8, 6, 16, 0.82)';
+  ctx.fillRect(0, 0, W, H);
+
+  const won = state.outcome === 'complete';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = won ? '#7ee081' : '#ff5a4e';
+  ctx.font = 'bold 52px "Courier New", monospace';
+  ctx.fillText(won ? 'EXPEDITION COMPLETE' : 'ROVER LOST', W / 2, 150);
+  ctx.fillStyle = '#ffe9c9';
+  ctx.font = '20px "Courier New", monospace';
+  ctx.fillText(
+    won
+      ? `Every site catalogued — the rover is home at ${world.lander.name}.`
+      : state.loseReason || 'The rover went silent on Emberfall.',
+    W / 2,
+    190,
+  );
+
+  // Score breakdown.
+  const panelW = 560;
+  const panelX = (W - panelW) / 2;
+  const panelY = 230;
+  ctx.fillStyle = 'rgba(12, 10, 24, 0.9)';
+  ctx.fillRect(panelX, panelY, panelW, 250);
+  ctx.strokeStyle = '#e8b23a';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(panelX + 1, panelY + 1, panelW - 2, 248);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#e8b23a';
+  ctx.font = 'bold 16px "Courier New", monospace';
+  ctx.fillText('EXPEDITION REPORT', panelX + 24, panelY + 34);
+  const rows = [
+    [`Samples catalogued`, `${state.samples} / ${CONFIG.mission.sampleSites}`, state.samples * CONFIG.mission.scorePerSample],
+    [`Anomalies decoded`, `${state.anomalies} / ${CONFIG.mission.anomalySites}`, state.anomalies * CONFIG.mission.scorePerAnomaly],
+    [`Beacons deployed`, `${state.beacons.length}`, state.beacons.length * CONFIG.mission.scorePerBeacon],
+    [`Mission time`, formatClock(state.clock), won ? Math.max(0, CONFIG.mission.parSeconds - Math.floor(state.clock)) * CONFIG.mission.timeBonusPerSecondLeft : 0],
+  ];
+  ctx.font = '16px "Courier New", monospace';
+  rows.forEach(([label, value, pts], i) => {
+    const ry = panelY + 66 + i * 32;
+    ctx.fillStyle = '#ffe9c9';
+    ctx.fillText(label, panelX + 24, ry);
+    ctx.fillStyle = '#9fe8ff';
+    ctx.fillText(String(value), panelX + 300, ry);
+    ctx.fillStyle = '#7ee081';
+    ctx.textAlign = 'right';
+    ctx.fillText(`+${pts}`, panelX + panelW - 24, ry);
+    ctx.textAlign = 'left';
+  });
+  ctx.fillStyle = '#e8b23a';
+  ctx.fillRect(panelX + 24, panelY + 196, panelW - 48, 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 26px "Courier New", monospace';
+  ctx.fillText(`FINAL SCORE   ${state.score}`, panelX + 24, panelY + 232);
+
+  // The log, full: what was found.
+  ctx.fillStyle = '#b8a88f';
+  ctx.font = '14px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('— FIELD LOG —', W / 2, 530);
+  const last = state.log.slice(-5);
+  last.forEach((entry, i) => {
+    ctx.fillStyle = entry.kind === 'find' ? '#ffe9a8' : '#d8f4ff';
+    ctx.fillText(`${entry.time}  ${entry.text}`, W / 2, 556 + i * 20);
+  });
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 22px "Courier New", monospace';
+  const blink = Math.sin(state.clock * 4) > -0.2;
+  if (blink) ctx.fillText('PRESS R TO SURVEY AGAIN', W / 2, 700);
+  ctx.textAlign = 'left';
+}
