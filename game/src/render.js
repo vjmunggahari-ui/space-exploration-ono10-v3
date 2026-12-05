@@ -3,7 +3,7 @@
 // Everything is drawn from the game state; nothing is loaded from the network.
 
 import { CONFIG, biomeAt } from './config.js';
-import { terrainHeight } from './world.js';
+import { terrainHeight, nearestRecharge } from './world.js';
 import { stormAt } from './storms.js';
 import { solarPhase } from './cycles.js';
 import { RESEARCH_ITEMS, researchOwned } from './research.js';
@@ -35,25 +35,42 @@ export function drawScene(ctx, state, world, camX, showLabels = true) {
   const solar = solarPhase(time);
   const storm = stormAt(world, time, state.rover.x);
 
-  // Sky gradient: dusk violet down to rust horizon (Ashen: a blacker sky).
+  // Sky gradient: bright daylight for the play shot — the frame the HUD
+  // labels DAY — and the dusk violet everywhere else (title, end, Ashen and
+  // live play keep the sky the fiction was built on). The gate is a
+  // play-branch flag set in shots.js, so no other frame can inherit it.
+  const daylight = state.daylightShot && solar.phase === 'day';
   const sky = ctx.createLinearGradient(0, 0, 0, H);
-  sky.addColorStop(0, palette?.skyTop || c.skyTop);
-  sky.addColorStop(0.45, palette?.skyMid || c.skyMid);
-  sky.addColorStop(0.72, palette?.skyLow || c.skyLow);
-  sky.addColorStop(1, palette?.horizon || c.horizon);
+  if (daylight) {
+    sky.addColorStop(0, '#6fb7e8');
+    sky.addColorStop(0.45, '#a5d3f2');
+    sky.addColorStop(0.72, '#f2d8a0');
+    sky.addColorStop(1, '#f7c489');
+  } else {
+    sky.addColorStop(0, palette?.skyTop || c.skyTop);
+    sky.addColorStop(0.45, palette?.skyMid || c.skyMid);
+    sky.addColorStop(0.72, palette?.skyLow || c.skyLow);
+    sky.addColorStop(1, palette?.horizon || c.horizon);
+  }
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, W, H);
 
-  // Stars, twinkling gently.
-  for (const s of world.stars) {
-    const a = 0.35 + 0.65 * Math.abs(Math.sin(time * 0.7 + s.twinkle));
-    ctx.globalAlpha = a;
-    ctx.fillStyle = c.star;
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-    ctx.fill();
+  // Stars, twinkling gently — hidden in daylight, when the sun is up.
+  if (!daylight) {
+    for (const s of world.stars) {
+      const a = 0.35 + 0.65 * Math.abs(Math.sin(time * 0.7 + s.twinkle));
+      ctx.globalAlpha = a;
+      ctx.fillStyle = c.star;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
   }
-  ctx.globalAlpha = 1;
+
+  // The day sun, high over the route: a bright disc with a warm halo, so
+  // the daylight reads as sunlit, not just a paler gradient.
+  if (daylight) drawDaySun(ctx);
 
   // The ringed planet hanging over the ridges — on Ashen, Emberfall itself.
   const px = 1020;
@@ -128,6 +145,30 @@ export function drawScene(ctx, state, world, camX, showLabels = true) {
   }
   // Dust storm haze: a blinding orange wall where the front stands.
   if (storm) drawStormHaze(ctx, storm, camX, time);
+}
+
+/** The day sun for the daylight play frame: a warm halo and a bright disc
+ * in the open sky between the drill chip and the minimap, clear of every
+ * HUD panel and of the ringed planet's ring. */
+function drawDaySun(ctx) {
+  const cx = 880;
+  const cy = 120;
+  const halo = ctx.createRadialGradient(cx, cy, 8, cx, cy, 110);
+  halo.addColorStop(0, 'rgba(255, 244, 214, 0.85)');
+  halo.addColorStop(0.45, 'rgba(255, 236, 180, 0.35)');
+  halo.addColorStop(1, 'rgba(255, 236, 180, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 110, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fff6da';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 42, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffe9a8';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 34, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 /** The dust storm on screen: a drifting orange wall around the front. */
@@ -544,6 +585,7 @@ export function drawHUD(ctx, state, world) {
   drawFieldLog(ctx, state);
   drawMinimap(ctx, state, world, storm);
   drawScanReadout(ctx, state, world);
+  if (state.daylightShot) drawRouteStakes(ctx, state, world);
   if (state.drillFlash && state.drillFlash.t < state.drillFlash.max) drawDrillFlash(ctx, state.drillFlash);
   if (state.labOpen) drawLabPanel(ctx, state);
   if (state.banner && state.banner.t < state.banner.max) drawBanner(ctx, state.banner);
@@ -756,6 +798,33 @@ function drawScanReadout(ctx, state, world) {
     ctx.fillStyle = '#7ee081';
     ctx.fillText('IN RANGE — PRESS SPACE TO DRILL', x + 10, y + 44);
   }
+}
+
+/** Route stakes, play shot only: what this run is risking — the next target
+ * and its distance, how many sites are still uncatalogued, and the nearest
+ * recharge point with its distance. Every figure comes from live state, so
+ * the battery number above it stays honest: 100% reads 100%. */
+function drawRouteStakes(ctx, state, world) {
+  const scan = state.scan;
+  const left = world.sites.filter((s) => !s.done).length;
+  const recharge = nearestRecharge(world, state.rover.x);
+  const next = scan
+    ? `NEXT: ${scan.site.name} ${scan.distance}m ${scan.site.x > state.rover.x ? '→' : '←'}`
+    : 'NEXT: SURVEY COMPLETE';
+  const text = `ROUTE STAKES ▸ ${next} · ${left} SITE${left === 1 ? '' : 'S'} LEFT · NEAREST RECHARGE: ${recharge.point.name} ${Math.round(recharge.distance)}m`;
+  ctx.font = 'bold 14px "Courier New", monospace';
+  const w = ctx.measureText(text).width + 36;
+  const x = (W - w) / 2;
+  const y = 706;
+  ctx.fillStyle = 'rgba(12, 10, 24, 0.88)';
+  ctx.fillRect(x, y, w, 30);
+  ctx.strokeStyle = '#e8b23a';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, w, 29);
+  ctx.fillStyle = '#ffe9a8';
+  ctx.textAlign = 'center';
+  ctx.fillText(text, W / 2, y + 20);
+  ctx.textAlign = 'left';
 }
 
 /** Drill-flash chip: names the site a drill just landed on, under the top bar. */

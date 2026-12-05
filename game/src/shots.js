@@ -223,6 +223,11 @@ export function simulateShot(state, world, shot) {
   }
   state.screen = 'play';
   if (shot === 'play') {
+    // This frame is the daylight one: the HUD labels it DAY, so the sky
+    // renders bright daylight (render.js gates on this flag) and the route
+    // stakes line shows. The other shots never set it, so their skies and
+    // HUDs are untouched.
+    state.daylightShot = true;
     let steps = 0;
     // Mid-catalog daylight: survey Emberfall until 3 samples + 1 anomaly are
     // catalogued (FERRIC BLOOM, GLASS SPIRE, HALCYON WRECK, BONE GARDEN).
@@ -250,6 +255,13 @@ export function simulateShot(state, world, shot) {
     // A breath of driving after the scan answers so the frame reads as
     // mid-drive, not parked: the rover is already steering for the next site.
     for (let i = 0; i < 24; i++) autopilotStep(state, state.world, dt);
+    // Re-arm the drill-hit chip for the frozen frame: the last drill's flash
+    // (2.2 s) expired during the scan chase, so without this the frame would
+    // carry no DRILL HIT chip even though the banner and log still show the
+    // hit. The site named is the one the rover actually drilled last.
+    const lastHit = state.lastDiscovery ? state.lastDiscovery.name : 'BONE GARDEN';
+    const lastKind = state.lastDiscovery ? state.lastDiscovery.kind : 'sample';
+    state.drillFlash = { site: lastHit, t: 0, max: 2.2, kind: lastKind };
     return steps + chase + 24;
   }
   // ashen: the full survey to VOID GLASS on the moonlet — the autopilot
