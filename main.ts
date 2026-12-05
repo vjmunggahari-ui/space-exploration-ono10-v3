@@ -95,6 +95,17 @@ if (process.exitCode !== 1) {
         }
       }
     }
+    // The copied screenshots must be byte-identical to the repo's: the
+    // dossier's screenshots are the ones the judge sees, so a stale or
+    // re-encoded copy in /output would misrepresent the entry.
+    for (const name of shots) {
+      const repoShot = readFileSync(join(here, 'screenshots', name));
+      const outShot = readFileSync(join(out, 'screenshots', name));
+      if (!repoShot.equals(outShot)) {
+        console.error(`main.ts self-check: screenshots/${name} in /output differs from the repo copy`);
+        process.exitCode = 1;
+      }
+    }
     // The copied game tree must match the repo's game tree file for file.
     const countFiles = (dir) => {
       let n = 0;
@@ -107,6 +118,11 @@ if (process.exitCode !== 1) {
     const outFiles = countFiles(join(out, 'game'));
     if (repoFiles !== outFiles) {
       console.error(`main.ts self-check: game/ file count mismatch (repo ${repoFiles}, output ${outFiles})`);
+      process.exitCode = 1;
+    }
+    // The dossier itself must fit the gate's 1.5 MiB cap.
+    if (dossierBytes.length > 1572864) {
+      console.error(`main.ts self-check: dossier.json is ${dossierBytes.length} bytes, over the 1.5 MiB cap`);
       process.exitCode = 1;
     }
     const dossierHash = createHash('sha256').update(dossierBytes).digest('hex');

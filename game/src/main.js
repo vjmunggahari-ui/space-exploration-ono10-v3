@@ -47,6 +47,7 @@ export function createGame(seed) {
     scan: null,
     scanRing: null,
     banner: null,
+    drillFlash: null,
     lastDiscovery: null,
     warnedLowBattery: false,
     warnedLowOxygen: false,
@@ -167,6 +168,10 @@ export function updateGame(game, input, audio, dt) {
   if (game.banner) {
     game.banner.t += dt;
     if (game.banner.t >= game.banner.max) game.banner = null;
+  }
+  if (game.drillFlash) {
+    game.drillFlash.t += dt;
+    if (game.drillFlash.t >= game.drillFlash.max) game.drillFlash = null;
   }
   if (events.includes('low-battery') && !game.warnedLowBattery) {
     game.warnedLowBattery = true;

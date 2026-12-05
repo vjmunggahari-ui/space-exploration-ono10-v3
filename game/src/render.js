@@ -2,7 +2,7 @@
 // terrain, the rover silhouette, sites worth reaching, and a field-telemetry HUD.
 // Everything is drawn from the game state; nothing is loaded from the network.
 
-import { CONFIG, biomeAt, biomeName } from './config.js';
+import { CONFIG, biomeAt } from './config.js';
 import { terrainHeight } from './world.js';
 import { stormAt } from './storms.js';
 import { solarPhase } from './cycles.js';
@@ -24,8 +24,11 @@ export function formatClock(seconds) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-/** Draw the world scene: sky, planet, ridges, terrain, sites, rover, dust. */
-export function drawScene(ctx, state, world, camX) {
+/** Draw the world scene: sky, planet, ridges, terrain, sites, rover, dust.
+ * showLabels=false hides the floating site/station labels — the title screen
+ * uses it, because the mission brief sits over the scene and no label may
+ * hide behind it. */
+export function drawScene(ctx, state, world, camX, showLabels = true) {
   const c = CONFIG.colors;
   const palette = world.palette || null;
   const time = state.clock;
@@ -101,10 +104,15 @@ export function drawScene(ctx, state, world, camX) {
     ctx.fill();
   }
 
-  drawLander(ctx, world, camX, time);
-  drawShuttlePad(ctx, world, camX, time, state.zone);
-  for (const station of world.stations) drawSolarStation(ctx, station, camX, time, solar);
-  for (const site of world.sites) drawSite(ctx, site, camX, time);
+  drawLander(ctx, world, camX, time, showLabels);
+  drawShuttlePad(ctx, world, camX, time, state.zone, showLabels);
+  for (const station of world.stations) drawSolarStation(ctx, station, camX, time, solar, showLabels);
+  for (const site of world.sites) drawSite(ctx, site, camX, time, showLabels);
+  // Drill-ready cue: a dashed ring spins around the scan target while the
+  // rover stands inside drill range, so the moment to drill reads in a still.
+  if (state.scan && !state.scan.site.done && state.scan.distance <= CONFIG.drillRange) {
+    drawDrillReadyRing(ctx, state.scan.site, camX, time);
+  }
   for (const beacon of state.beacons) drawBeacon(ctx, beacon, camX, time);
   drawDust(ctx, state, camX);
   drawRover(ctx, state.rover.x - camX, state.rover.y, state.rover.angle, state.rover.vx, time);
@@ -192,7 +200,7 @@ function worldBiomeAt(x, width) {
 }
 
 /** The lander: legs, hull, dish, blinking beacon light. */
-function drawLander(ctx, world, camX, time) {
+function drawLander(ctx, world, camX, time, showLabels = true) {
   const sx = world.lander.x - camX;
   if (sx < -160 || sx > W + 160) return;
   const y = world.lander.y;
@@ -229,11 +237,11 @@ function drawLander(ctx, world, camX, time) {
   ctx.arc(0, -40, 5, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
-  drawLabel(ctx, sx, y - 78, world.lander.name, '#9fe8ff');
+  if (showLabels) drawLabel(ctx, sx, y - 78, world.lander.name, '#9fe8ff');
 }
 
 /** The shuttle pad beside the lander: the hop to the other world boards here. */
-function drawShuttlePad(ctx, world, camX, time, zone) {
+function drawShuttlePad(ctx, world, camX, time, zone, showLabels = true) {
   const sx = world.lander.x + 110 - camX;
   if (sx < -120 || sx > W + 120) return;
   const y = world.lander.y;
@@ -260,11 +268,11 @@ function drawShuttlePad(ctx, world, camX, time, zone) {
   ctx.fill();
   ctx.restore();
   const other = zone === 'ashen' ? 'EMBERFALL' : 'ASHEN';
-  drawLabel(ctx, sx, y - 48, `SHUTTLE → ${other}  [H]`, '#9fe8ff');
+  if (showLabels) drawLabel(ctx, sx, y - 48, `SHUTTLE → ${other}  [H]`, '#9fe8ff');
 }
 
 /** A solar recharge station: panel array on a mast. Dark at night. */
-function drawSolarStation(ctx, station, camX, time, solar) {
+function drawSolarStation(ctx, station, camX, time, solar, showLabels = true) {
   const lit = !solar || solar.daylight > 0;
   const sx = station.x - camX;
   if (sx < -120 || sx > W + 120) return;
@@ -290,11 +298,11 @@ function drawSolarStation(ctx, station, camX, time, solar) {
   ctx.arc(0, -78, 5, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
-  drawLabel(ctx, sx, y - 92, station.name + (lit ? '' : ' · DARK'), lit ? '#7ee081' : '#8a8a96');
+  if (showLabels) drawLabel(ctx, sx, y - 92, station.name + (lit ? '' : ' · DARK'), lit ? '#7ee081' : '#8a8a96');
 }
 
 /** A sample site / anomaly / uncertain signal: marker pole, diamond, name. */
-function drawSite(ctx, site, camX, time) {
+function drawSite(ctx, site, camX, time, showLabels = true) {
   const sx = site.x - camX;
   if (sx < -160 || sx > W + 160) return;
   const y = site.y;
@@ -338,7 +346,7 @@ function drawSite(ctx, site, camX, time) {
   }
   ctx.globalAlpha = 1;
   ctx.restore();
-  drawLabel(ctx, sx, y - 88, site.name + (site.done ? ' ✓' : ''), color);
+  if (showLabels) drawLabel(ctx, sx, y - 88, site.name + (site.done ? ' ✓' : ''), color);
 }
 
 /** A deployed beacon: a small flag on the route home. */
@@ -449,30 +457,67 @@ function drawRover(ctx, sx, y, angle, vx, time) {
   ctx.restore();
 }
 
-/** Expanding scan ring over a drilled site. */
+/** Expanding scan ring over a drilled site, with a flash core and spark ticks
+ * so the drill landing reads in a still frame, not just in motion. */
 function drawScanRing(ctx, ring, camX) {
   const t = ring.t / ring.max;
   const r = 12 + t * 120;
-  ctx.strokeStyle = ring.kind === 'anomaly' ? `rgba(111, 211, 255, ${1 - t})` : `rgba(232, 178, 58, ${1 - t})`;
+  const rgb = ring.kind === 'anomaly' ? '111, 211, 255' : '232, 178, 58';
+  const cx = ring.x - camX;
+  const cy = ring.y - 30;
+  // Flash core: a bright bloom that fades as the ring spreads.
+  ctx.fillStyle = `rgba(255, 240, 200, ${(1 - t) * 0.55})`;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 6 + t * 34, 0, Math.PI * 2);
+  ctx.fill();
+  // Two expanding rings, the outer one leading.
+  ctx.strokeStyle = `rgba(${rgb}, ${1 - t})`;
   ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.arc(ring.x - camX, ring.y - 30, r, 0, Math.PI * 2);
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
   ctx.stroke();
   ctx.beginPath();
-  ctx.arc(ring.x - camX, ring.y - 30, r * 0.6, 0, Math.PI * 2);
+  ctx.arc(cx, cy, r * 0.6, 0, Math.PI * 2);
   ctx.stroke();
+  // Spark ticks radiating from the drill point.
+  ctx.strokeStyle = `rgba(255, 233, 201, ${(1 - t) * 0.9})`;
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + ring.t * 2;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r * 0.8, cy + Math.sin(a) * r * 0.8);
+    ctx.lineTo(cx + Math.cos(a) * r * 1.08, cy + Math.sin(a) * r * 1.08);
+    ctx.stroke();
+  }
 }
 
-/** Small centred label above a world object. */
+/** Dashed ring spinning around a scan target inside drill range. */
+function drawDrillReadyRing(ctx, site, camX, time) {
+  const sx = site.x - camX;
+  const sy = site.y - 50;
+  ctx.save();
+  ctx.setLineDash([8, 6]);
+  ctx.lineDashOffset = -time * 30;
+  ctx.strokeStyle = 'rgba(126, 224, 129, 0.9)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(sx, sy, 34 + Math.sin(time * 4) * 3, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Small centred label above a world object, clamped inside the canvas so a
+ * site at the screen's edge never loses half its name off-screen. */
 function drawLabel(ctx, sx, y, text, color) {
   ctx.font = 'bold 13px "Courier New", monospace';
   const w = ctx.measureText(text).width + 12;
+  const cx = Math.max(w / 2 + 4, Math.min(W - w / 2 - 4, sx));
   ctx.fillStyle = 'rgba(12, 10, 24, 0.72)';
-  ctx.fillRect(sx - w / 2, y - 11, w, 18);
+  ctx.fillRect(cx - w / 2, y - 11, w, 18);
   ctx.fillStyle = color;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, sx, y - 2);
+  ctx.fillText(text, cx, y - 2);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
 }
@@ -499,6 +544,7 @@ export function drawHUD(ctx, state, world) {
   drawFieldLog(ctx, state);
   drawMinimap(ctx, state, world, storm);
   drawScanReadout(ctx, state, world);
+  if (state.drillFlash && state.drillFlash.t < state.drillFlash.max) drawDrillFlash(ctx, state.drillFlash);
   if (state.labOpen) drawLabPanel(ctx, state);
   if (state.banner && state.banner.t < state.banner.max) drawBanner(ctx, state.banner);
   drawHints(ctx, state);
@@ -527,7 +573,9 @@ function drawTopBar(ctx, state, world, solar, storm) {
   ctx.fillText('DUSTBOUND SURVEYOR', 16, 26);
   ctx.fillStyle = c.hudDim;
   ctx.font = '13px "Courier New", monospace';
-  ctx.fillText(`${zoneName} · ${zoneDesig} · ${biomeName(worldBiomeAt(rover.x, world.width))} · ${solar.label}${storm && storm.inside ? ' · ⚠ DUST STORM' : ''}${storm && !storm.inside && storm.near ? ' · STORM NEAR' : ''}`, 16, 46);
+  // Short on purpose: the battery bar starts at x=330, so a long zone line
+  // would run under it and lose its tail (the old "· D…" truncation).
+  ctx.fillText(`${zoneName} · ${zoneDesig} · ${solar.label}${storm && storm.inside ? ' · ⚠ DUST STORM' : ''}${storm && !storm.inside && storm.near ? ' · STORM NEAR' : ''}`, 16, 46);
 
   // Battery + oxygen bars, centre.
   const batteryCap = rover.batteryMax || CONFIG.battery.max;
@@ -662,16 +710,45 @@ function drawMinimap(ctx, state, world, storm) {
 function drawScanReadout(ctx, state, world) {
   const scan = state.scan;
   if (!scan) return;
+  const inRange = scan.distance <= CONFIG.drillRange;
+  const h = inRange ? 56 : 34;
   const x = W - 276;
   const y = 186;
   ctx.fillStyle = CONFIG.colors.hudPanel;
-  ctx.fillRect(x, y, 260, 34);
-  ctx.strokeStyle = '#6fd3ff';
+  ctx.fillRect(x, y, 260, h);
+  ctx.strokeStyle = inRange ? '#7ee081' : '#6fd3ff';
   ctx.lineWidth = 1;
-  ctx.strokeRect(x + 0.5, y + 0.5, 260, 34);
+  ctx.strokeRect(x + 0.5, y + 0.5, 260, h);
   ctx.fillStyle = '#6fd3ff';
   ctx.font = 'bold 13px "Courier New", monospace';
   ctx.fillText(`SCAN ▸ ${scan.site.name} — ${scan.distance}m ${scan.distance > 0 ? (scan.site.x > state.rover.x ? '→' : '←') : ''}`, x + 10, y + 22);
+  if (inRange) {
+    ctx.fillStyle = '#7ee081';
+    ctx.fillText('IN RANGE — PRESS SPACE TO DRILL', x + 10, y + 44);
+  }
+}
+
+/** Drill-flash chip: names the site a drill just landed on, under the top bar. */
+function drawDrillFlash(ctx, flash) {
+  const t = flash.t / flash.max;
+  const alpha = t < 0.6 ? 1 : (1 - t) / 0.4;
+  const text = `✓ DRILL HIT — ${flash.site}`;
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.font = 'bold 15px "Courier New", monospace';
+  const w = ctx.measureText(text).width + 36;
+  const x = (W - w) / 2;
+  const y = 66;
+  ctx.fillStyle = 'rgba(12, 10, 24, 0.9)';
+  ctx.fillRect(x, y, w, 30);
+  ctx.strokeStyle = '#7ee081';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x + 1, y + 1, w - 2, 28);
+  ctx.fillStyle = '#7ee081';
+  ctx.textAlign = 'center';
+  ctx.fillText(text, W / 2, y + 20);
+  ctx.restore();
+  ctx.textAlign = 'left';
 }
 
 /** Discovery banner: the drill's answer, centre screen. */
@@ -769,9 +846,11 @@ function drawWarning(ctx, text, color, clock) {
 export function drawTitle(ctx, state, worlds) {
   const world = worlds.emberfall;
   // Lift the scene so the rover and lander sit above the world-map strip.
+  // Scene labels are hidden here: the mission brief sits over the scene, and
+  // a label behind it would read cut off (the old "SHUT…" defect).
   ctx.save();
   ctx.translate(0, -110);
-  drawScene(ctx, state, world, 0);
+  drawScene(ctx, state, world, 0, false);
   ctx.restore();
   // Dusk veil so the text reads.
   const veil = ctx.createLinearGradient(0, 0, 0, H);
@@ -796,7 +875,7 @@ export function drawTitle(ctx, state, worlds) {
   // Mission brief: two worlds, storms, signals, research — the systems that matter.
   const panelW = 640;
   const panelX = (W - panelW) / 2;
-  const panelY = 300;
+  const panelY = 296;
   ctx.fillStyle = 'rgba(12, 10, 24, 0.82)';
   ctx.fillRect(panelX, panelY, panelW, 196);
   ctx.strokeStyle = '#e8b23a';
@@ -816,18 +895,20 @@ export function drawTitle(ctx, state, worlds) {
   ctx.fillText('at night. Drill ?? signals to see what is really there — and spend', panelX + 20, panelY + 152);
   ctx.fillText('samples in the lander lab (L) on shielding, cells and a longer scanner.', panelX + 20, panelY + 174);
 
-  // World map strips: both worlds at a glance.
-  drawWorldStrip(ctx, worlds.emberfall, 516, 36, 'EMBERFALL — 4 SAMPLES · 2 ANOMALIES · 2 ?? SIGNALS');
-  drawWorldStrip(ctx, worlds.ashen, 584, 36, 'ASHEN — 2 SAMPLES · 1 ANOMALY · VOID GLASS');
+  // World map strips: both worlds at a glance. They sit below the brief with
+  // clear air between panel and label, so no strip label is ever covered —
+  // the second strip's label starts a full line below the first strip's box.
+  drawWorldStrip(ctx, worlds.emberfall, 512, 36, 'EMBERFALL — 4 SAMPLES · 2 ANOMALIES · 2 ?? SIGNALS');
+  drawWorldStrip(ctx, worlds.ashen, 596, 36, 'ASHEN — 2 SAMPLES · 1 ANOMALY · VOID GLASS');
 
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 24px "Courier New", monospace';
   ctx.textAlign = 'center';
   const blink = Math.sin(state.clock * 4) > -0.2;
-  if (blink) ctx.fillText('PRESS ENTER TO LAND', W / 2, 660);
+  if (blink) ctx.fillText('PRESS ENTER TO LAND', W / 2, 664);
   ctx.fillStyle = '#b8a88f';
   ctx.font = '14px "Courier New", monospace';
-  ctx.fillText('WASD / arrows drive · SPACE drill · B beacon · mouse aims the scan', W / 2, 694);
+  ctx.fillText('WASD / arrows drive · SPACE drill · B beacon · mouse aims the scan', W / 2, 698);
   ctx.textAlign = 'left';
 }
 
@@ -928,7 +1009,17 @@ export function drawEnd(ctx, state, world) {
   ctx.font = 'bold 26px "Courier New", monospace';
   ctx.fillText(`FINAL SCORE   ${state.score}`, panelX + 24, panelY + 232);
 
-  // The log, full: what was found.
+  // The log, full: what was found — on its own opaque panel, so no terrain
+  // label from the scene behind can show through the lines.
+  const logPanelX = 150;
+  const logPanelY = 512;
+  const logPanelW = W - 300;
+  const logPanelH = 144;
+  ctx.fillStyle = 'rgba(12, 10, 24, 0.94)';
+  ctx.fillRect(logPanelX, logPanelY, logPanelW, logPanelH);
+  ctx.strokeStyle = '#e8b23a';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(logPanelX + 0.5, logPanelY + 0.5, logPanelW, logPanelH);
   ctx.fillStyle = '#b8a88f';
   ctx.font = '14px "Courier New", monospace';
   ctx.textAlign = 'center';

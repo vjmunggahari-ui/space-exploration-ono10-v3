@@ -61,8 +61,10 @@ export function drillSite(state, world) {
   if (site.kind === 'signal') {
     const outcome = resolveSignal(state, site);
     site.find = outcome.text;
-    state.scanRing = { x: site.x, y: site.y, t: 0, max: 0.9, kind: 'signal' };
+    state.scanRing = { x: site.x, y: site.y, t: 0, max: 1.6, kind: 'signal' };
     state.banner = { text: outcome.text, t: 0, max: 4.5 };
+    // Drill feedback: a HUD chip names the hit while the ring is expanding.
+    state.drillFlash = { site: site.name, t: 0, max: 2.2, kind: 'signal' };
     state.lastDiscovery = site;
     state.log.push({ time: formatClock(state.clock), text: outcome.text, kind: outcome.kind === 'hazard' ? 'warn' : 'find' });
     return { site, text: outcome.text, signal: true };
@@ -81,8 +83,10 @@ export function drillSite(state, world) {
   } else state.anomalies += 1;
   state.score += site.kind === 'sample' ? CONFIG.mission.scorePerSample : CONFIG.mission.scorePerAnomaly;
 
-  state.scanRing = { x: site.x, y: site.y, t: 0, max: 0.9, kind: site.kind };
+  state.scanRing = { x: site.x, y: site.y, t: 0, max: 1.6, kind: site.kind };
   state.banner = { text: site.find, t: 0, max: 4.5 };
+  // Drill feedback: a HUD chip names the hit while the ring is expanding.
+  state.drillFlash = { site: site.name, t: 0, max: 2.2, kind: site.kind };
   state.lastDiscovery = site;
   state.log.push({ time: formatClock(state.clock), text: `${site.name} — ${site.find}`, kind: 'find' });
   return { site, text: site.find };

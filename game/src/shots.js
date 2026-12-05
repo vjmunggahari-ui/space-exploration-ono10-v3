@@ -166,6 +166,10 @@ export function autopilotStep(state, world, dt) {
     state.banner.t += dt;
     if (state.banner.t >= state.banner.max) state.banner = null;
   }
+  if (state.drillFlash) {
+    state.drillFlash.t += dt;
+    if (state.drillFlash.t >= state.drillFlash.max) state.drillFlash = null;
+  }
 
   // Warnings go to the log once, when they first appear.
   if (events.includes('low-battery') && !state.warnedLowBattery) {
@@ -201,7 +205,8 @@ export function autopilotStep(state, world, dt) {
 
 /**
  * Play a shot scene to its frame: start = title over the lander,
- * play = mid-drive on Ashen, the second world, inside a dust storm,
+ * play = mid-catalog on Emberfall in bright daylight, frozen a breath after
+ * a drill lands so the scan ring, banner and drill-flash chip all show,
  * end = expedition complete across both worlds.
  * Returns the number of steps simulated.
  */
@@ -215,27 +220,23 @@ export function simulateShot(state, world, shot) {
   state.screen = 'play';
   if (shot === 'play') {
     let steps = 0;
-    // Survey Emberfall, shuttle to Ashen, drill one moon site, keep driving.
+    // Mid-catalog daylight: survey Emberfall until 3 samples + 1 anomaly are
+    // catalogued (FERRIC BLOOM, GLASS SPIRE, HALCYON WRECK, BONE GARDEN),
+    // then freeze a breath after the BONE GARDEN drill lands. The clock is
+    // still well inside the 100-second day, so the frame is bright daylight,
+    // and the scan ring (1.6s), banner (4.5s) and drill-flash chip (2.2s)
+    // are all mid-display. The solar array at 3350 and the next ?? signal
+    // stay in frame, so the route decision reads: push on, or turn home.
     while (steps < 60 * 300) {
       autopilotStep(state, state.world, dt);
       steps++;
-      const moonDone = state.worlds.ashen.sites.filter((s) => s.done).length;
-      if (state.zone === 'ashen' && moonDone >= 1 && Math.abs(state.rover.vx) > 40) break;
+      if (state.samples >= 3 && state.anomalies >= 1) break;
       if (state.screen === 'end') break;
     }
-    // Wait for the storm front to reach the rover so the frame shows it:
-    // the rover meets the front head-on on its way home from the moon sites.
-    let waited = 0;
-    while (waited < 60 * 110 && state.zone === 'ashen' && state.screen !== 'end') {
-      const storm = stormAt(state.world, state.clock, state.rover.x);
-      if (storm && storm.inside) break;
-      autopilotStep(state, state.world, dt);
-      steps++;
-      waited++;
-    }
-    // One more breath of driving so the frame reads as mid-drive, not parked.
-    for (let i = 0; i < 45; i++) autopilotStep(state, state.world, dt);
-    return steps + 45;
+    // A breath of driving after the drill so the frame reads as mid-drive,
+    // not parked: the rover is already steering for the next site.
+    for (let i = 0; i < 48; i++) autopilotStep(state, state.world, dt);
+    return steps + 48;
   }
   // end: play until the expedition completes (or the rover is lost), capped.
   let steps = 0;
